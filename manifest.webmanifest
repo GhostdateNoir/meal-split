@@ -1,5 +1,5 @@
 {
-  "name": "Meal Split — Budget Divide & QR Share",
+  "name": "Meal Split — Fixed-Total Bill Splitter & QR Share",
   "short_name": "Meal Split",
   "description": "Split meal bills with friends, adjust individual amounts while keeping the total fixed, and share a crisp receipt image with your cropped QR code.",
   "start_url": "./index.html",

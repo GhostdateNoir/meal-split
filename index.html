@@ -8,7 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Meal Split" />
-  <title>Meal Split — Budget Divide</title>
+  <title>Meal Split — Fixed-Total Bill Splitter &amp; QR Share</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -20,15 +20,11 @@
     <header class="top-bar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
-            <line x1="5" y1="12" x2="19" y2="12" />
-            <circle cx="12" cy="6.5" r="1.6" fill="currentColor" stroke="none" />
-            <circle cx="12" cy="17.5" r="1.6" fill="currentColor" stroke="none" />
-          </svg>
+          <img src="./icon-192.png" alt="Meal Split" class="brand-icon-img" />
         </div>
         <div>
           <h1 class="brand-title">Meal Split</h1>
-          <p class="brand-subtitle">Fixed-total bill splitter</p>
+          <p class="brand-subtitle">Fixed-Total Bill Splitter &amp; QR Share</p>
         </div>
       </div>
       <div class="top-actions">
@@ -39,7 +35,7 @@
           <option value="EUR">€ EUR</option>
           <option value="GBP">£ GBP</option>
         </select>
-        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle dark mode" title="Toggle theme">
+        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle dark mode" title="Toggle Theme">
           <svg id="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
           </svg>
@@ -54,8 +50,8 @@
     <!-- Install Banner -->
     <div id="install-banner" class="install-banner hidden" role="region" aria-label="Install app">
       <div class="install-copy">
-        <strong>Install on your Samsung</strong>
-        <span>Add to your Home screen for offline use</span>
+        <strong>Install on Your Samsung</strong>
+        <span>Add to Your Home Screen for Offline Use</span>
       </div>
       <div class="install-actions">
         <button type="button" id="btn-install-now" class="btn btn-primary btn-sm">Install</button>
@@ -89,15 +85,15 @@
               id="event-location-input"
               type="text"
               class="location-input"
-              placeholder="Add location (restaurant or place)"
+              placeholder="Add Location (Restaurant or Place)"
               maxlength="60"
               aria-label="Meal location"
             />
           </div>
 
           <div class="hero-top">
-            <label for="total-budget-input" class="field-label">Total bill</label>
-            <button type="button" id="btn-reset-equal" class="text-link">Reset equal</button>
+            <label for="total-budget-input" class="field-label">Total Bill</label>
+            <button type="button" id="btn-reset-equal" class="text-link">Reset Equal</button>
           </div>
           <div class="amount-input-row">
             <span class="currency-prefix" id="currency-prefix">$</span>
@@ -116,7 +112,7 @@
           <div class="participants-bar">
             <div>
               <span class="field-label">Participants</span>
-              <p class="field-hint">Total stays fixed as you adjust anyone</p>
+              <p class="field-hint">Total Stays Fixed as You Adjust Anyone</p>
             </div>
             <div class="stepper" role="group" aria-label="Number of participants">
               <button type="button" id="btn-count-minus" class="stepper-btn" aria-label="Remove participant">−</button>
@@ -139,9 +135,9 @@
             <div class="allocation-meta">
               <div class="allocation-pill" id="allocation-status">
                 <span class="status-dot"></span>
-                <span id="allocation-text">Exact total matched</span>
+                <span id="allocation-text">Exact Total Matched</span>
               </div>
-              <span class="paid-summary" id="paid-summary">0 / 4 paid</span>
+              <span class="paid-summary" id="paid-summary">0 / 4 Paid</span>
             </div>
           </div>
         </div>
@@ -150,9 +146,9 @@
         <div class="section-header">
           <div>
             <h2 class="section-title">Each Person's Share</h2>
-            <p class="section-meta">Drag slider or type amount — others auto-adjust</p>
+            <p class="section-meta">Drag Slider or Type Amount — Others Auto-Adjust</p>
           </div>
-          <button type="button" id="btn-unlock-all" class="btn btn-secondary btn-xs hidden">Unlock all</button>
+          <button type="button" id="btn-unlock-all" class="btn btn-secondary btn-xs hidden">Unlock All</button>
         </div>
 
         <!-- Participant Cards -->
@@ -166,19 +162,19 @@
               <circle cx="8.5" cy="8.5" r="1.5" />
               <polyline points="21 15 16 10 5 21" />
             </svg>
-            Generate Share Picture with QR
+            Share the Bill
           </button>
-          <button type="button" id="btn-save-history" class="btn btn-secondary">Save to history</button>
-          <button type="button" id="btn-copy-summary" class="btn btn-secondary">Copy text</button>
+          <button type="button" id="btn-save-history" class="btn btn-secondary">Save to History</button>
+          <button type="button" id="btn-copy-summary" class="btn btn-secondary">Copy Text</button>
         </div>
       </section>
 
-      <!-- VIEW 2: SHARE PICTURE -->
-      <section id="view-share" class="view" aria-label="Shareable receipt picture">
+      <!-- VIEW 2: SHARE THE BILL -->
+      <section id="view-share" class="view" aria-label="Share the bill">
         <div class="section-header">
           <div>
-            <h2 class="section-title">Share Picture</h2>
-            <p class="section-meta">Upload any QR code you want to share</p>
+            <h2 class="section-title">Share the Bill</h2>
+            <p class="section-meta">Upload Any QR Code You Want to Share</p>
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button type="button" id="btn-reset-qr" class="btn btn-ghost btn-sm hidden">Reset QR</button>
@@ -199,7 +195,7 @@
               <path d="M22 2L11 13" />
               <path d="M22 2L15 22L11 13L2 9L22 2Z" />
             </svg>
-            Share Picture to Telegram
+            Share the Bill to Telegram
           </button>
           <button type="button" id="btn-download-img" class="btn btn-secondary">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -221,25 +217,29 @@
         <!-- Picture Options -->
         <div class="card options-card">
           <div class="option-row">
-            <label for="receiver-name-input" class="option-label">Pay to label</label>
+            <label for="receiver-name-input" class="option-label">Pay to Label</label>
             <input id="receiver-name-input" type="text" class="option-text-input" placeholder="TOKLA CHHUON" maxlength="36" />
           </div>
+          <div class="option-stack">
+            <label for="thank-you-input" class="option-label">Thank You Note on Bill</label>
+            <input id="thank-you-input" type="text" class="option-text-input option-text-wide" placeholder="Thank You for Dining Together! See You Next Time" maxlength="90" />
+          </div>
           <div class="option-row">
-            <span class="option-label">Auto-crop only QR when uploading</span>
+            <span class="option-label">Auto-Crop Only QR When Uploading</span>
             <label class="switch">
               <input type="checkbox" id="opt-auto-crop" checked />
               <span class="slider-track"></span>
             </label>
           </div>
           <div class="option-row">
-            <span class="option-label">Show "Paid" status on picture</span>
+            <span class="option-label">Show "Paid" Status on Picture</span>
             <label class="switch">
               <input type="checkbox" id="opt-show-paid" />
               <span class="slider-track"></span>
             </label>
           </div>
           <div class="option-row">
-            <span class="option-label">Card style</span>
+            <span class="option-label">Card Style</span>
             <div class="segmented-toggle">
               <button type="button" class="seg-btn active" data-card-style="light">Light</button>
               <button type="button" class="seg-btn" data-card-style="dark">Dark</button>
@@ -254,7 +254,7 @@
         <div class="section-header">
           <div>
             <h2 class="section-title">Saved Meals</h2>
-            <p class="section-meta">Reload past friend groups & bills anytime</p>
+            <p class="section-meta">Reload Past Friend Groups & Bills Anytime</p>
           </div>
         </div>
 
@@ -262,11 +262,11 @@
 
         <!-- Samsung Galaxy Install Guide -->
         <div class="card guide-card">
-          <h3 class="guide-title">Install on your Samsung Galaxy</h3>
+          <h3 class="guide-title">Install on Your Samsung Galaxy</h3>
           <ol class="guide-steps">
             <li>Open this app in <strong>Samsung Internet</strong> or <strong>Chrome</strong>.</li>
-            <li>In Samsung Internet, tap <strong>Menu (≡) → Add page to → Home screen</strong> (or the install icon in the address bar).</li>
-            <li>In Chrome, tap <strong>⋮ → Install app</strong> or <strong>Add to Home screen</strong>.</li>
+            <li>In Samsung Internet, tap <strong>Menu (≡) → Add Page to → Home Screen</strong> (or the install icon in the address bar).</li>
+            <li>In Chrome, tap <strong>⋮ → Install App</strong> or <strong>Add to Home Screen</strong>.</li>
           </ol>
           <p class="guide-note">Works 100% offline. Your friend names, QR code, and history stay privately on your phone.</p>
         </div>
@@ -276,7 +276,7 @@
     <!-- Bottom Tab Navigation -->
     <nav class="bottom-nav" aria-label="Primary navigation">
       <button type="button" class="nav-item active" data-tab="split" id="tab-split">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
           <circle cx="9" cy="7" r="4" />
           <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
@@ -285,13 +285,13 @@
         <span>Split</span>
       </button>
       <button type="button" class="nav-item" data-tab="share" id="tab-share">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="7" height="7" rx="1" />
           <rect x="14" y="3" width="7" height="7" rx="1" />
           <rect x="3" y="14" width="7" height="7" rx="1" />
           <path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2M20 14h1" />
         </svg>
-        <span>Share QR</span>
+        <span>Share the Bill</span>
       </button>
       <button type="button" class="nav-item" data-tab="history" id="tab-history">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

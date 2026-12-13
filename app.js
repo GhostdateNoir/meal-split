@@ -73,6 +73,7 @@
       currency: 'USD',
       theme: 'auto',
       receiverName: 'TOKLA CHHUON',
+      thankYouNote: 'Thank You for Dining Together! See You Next Time',
       showPaidOnImage: false,
       cardStyle: 'light',
       customQrDataUrl: null,
@@ -153,13 +154,132 @@
   }
 
   let openDiscountId = null;
+  let openHelpId = null;
 
   function discountLabel(p) {
     if (!p || !p.discountType || !p.discountValue || p.discountValue <= 0) return '';
     if (p.discountType === 'pct') {
-      return p.discountValue >= 100 ? 'Free' : `${p.discountValue}% off`;
+      return p.discountValue >= 100 ? 'Free' : `${p.discountValue}% Off`;
     }
     return `-${formatMoney(p.discountValue)}`;
+  }
+
+  function getHelps(p) {
+    if (!p) return [];
+    if (!Array.isArray(p.helps)) {
+      p.helps = p.helpedBy && p.helpedAmount > 0 ? [{ by: p.helpedBy, amount: p.helpedAmount }] : [];
+      delete p.helpedBy;
+      delete p.helpedAmount;
+    }
+    return p.helps.filter((h) => h && h.by && h.amount > 0 && state.participants.some((x) => x.id === h.by));
+  }
+
+  function helpLabel(p) {
+    const helps = getHelps(p);
+    if (!helps.length) return '';
+    const totalHelped = helps.reduce((s, h) => s + (Number(h.amount) || 0), 0);
+    const names = helps.map((h) => {
+      const helper = state.participants.find((x) => x.id === h.by);
+      return (helper?.name?.trim() || 'Friend').slice(0, 12);
+    });
+    const who = names.length === 1
+      ? names[0]
+      : (names.length === 2 ? `${names[0]} & ${names[1]}` : `${names.length} Friends`);
+    if (toUnits(p.amount) <= 0) return `Covered by ${who}`;
+    return `${who} Shared -${formatMoney(totalHelped)}`;
+  }
+
+  function undoHelpPay(p, onlyHelperId = null) {
+    const list = getHelps(p);
+    if (!list.length) {
+      p.helps = [];
+      return;
+    }
+    const kept = [];
+    for (const h of list) {
+      if (onlyHelperId && h.by !== onlyHelperId) {
+        kept.push(h);
+        continue;
+      }
+      const prevHelper = state.participants.find((x) => x.id === h.by);
+      if (prevHelper) {
+        const restoreU = Math.min(toUnits(h.amount), toUnits(prevHelper.amount));
+        if (restoreU > 0) {
+          prevHelper.amount = fromUnits(toUnits(prevHelper.amount) - restoreU);
+          p.amount = fromUnits(toUnits(p.amount) + restoreU);
+        }
+      }
+    }
+    p.helps = kept;
+  }
+
+  // Transfer part/all of personId's share directly to 1 or more selected helpers WITHOUT affecting anyone else!
+  function applyHelpPay(personId, helperIdsInput, mode, rawValue) {
+    const p = state.participants.find((x) => x.id === personId);
+    if (!p) return;
+
+    const rawIds = Array.isArray(helperIdsInput) ? helperIdsInput : (helperIdsInput ? [helperIdsInput] : []);
+    const val = parseFloat(rawValue) || 0;
+    if (!mode || val <= 0) {
+      if (rawIds.length === 1) {
+        undoHelpPay(p, rawIds[0]);
+      } else {
+        undoHelpPay(p, null);
+      }
+      saveState();
+      return { cleared: true };
+    }
+
+    const helpers = rawIds
+      .map((id) => state.participants.find((x) => x.id === id && x.id !== personId))
+      .filter((h, idx, arr) => h && arr.findIndex((x) => x.id === h.id) === idx);
+
+    if (!helpers.length) {
+      showToast('Select at least one friend to share the bill');
+      return { noop: true };
+    }
+
+    // Reverse any existing entries from these same helper(s) first; other helpers stay stacked cleanly!
+    helpers.forEach((h) => undoHelpPay(p, h.id));
+
+    const targetU = toUnits(p.amount);
+    if (targetU <= 0) {
+      showToast(`${p.name} already owes ${formatMoney(0)}`);
+      saveState();
+      return { noop: true };
+    }
+
+    let deltaU = 0;
+    if (mode === 'pct') {
+      const pct = Math.max(0, Math.min(100, val));
+      deltaU = Math.round((targetU * pct) / 100);
+    } else {
+      deltaU = Math.min(targetU, Math.max(0, toUnits(val)));
+    }
+
+    if (deltaU <= 0) {
+      saveState();
+      return { noop: true };
+    }
+
+    const perHelperU = distributeExact(deltaU, helpers.map(() => 1));
+    p.amount = fromUnits(targetU - deltaU);
+    p.pinned = true;
+
+    const existing = getHelps(p);
+    helpers.forEach((h, i) => {
+      if (perHelperU[i] <= 0) return;
+      h.amount = fromUnits(toUnits(h.amount) + perHelperU[i]);
+      h.pinned = true;
+      existing.push({ by: h.id, amount: fromUnits(perHelperU[i]) });
+    });
+    p.helps = existing;
+    saveState();
+
+    const who = helpers.length === 1
+      ? helpers[0].name
+      : (helpers.length === 2 ? `${helpers[0].name} & ${helpers[1].name}` : `${helpers.length} Friends`);
+    return { applied: true, helperName: who, amount: fromUnits(deltaU) };
   }
 
   // Core Fixed-Total Split Logic
@@ -172,9 +292,11 @@
       p.pinned = false;
       p.discountType = null;
       p.discountValue = 0;
+      p.helps = [];
       p.amount = fromUnits(shares[idx]);
     });
     openDiscountId = null;
+    openHelpId = null;
     saveState();
   }
 
@@ -279,7 +401,7 @@
       // Every other person is pinned -> cap at available remaining so pinned amounts stay respected
       const maxU = Math.max(0, totalU - lockedOthersSumU);
       if (toUnits(newRawAmount) !== maxU) {
-        showToast('All others are pinned — tap "Unlock all" to adjust');
+        showToast('All Others Are Pinned — Tap "Unlock All" to Adjust');
       }
       target.amount = fromUnits(maxU);
       saveState();
@@ -300,23 +422,49 @@
     saveState();
   }
 
+  function removeParticipant(personId) {
+    if (state.participants.length <= 1) return null;
+    const target = state.participants.find((p) => p.id === personId);
+    if (!target) return null;
+
+    // Clean any help-pay entries referencing the removed person
+    state.participants.forEach((p) => {
+      p.helps = getHelps(p).filter((h) => h.by !== personId);
+    });
+
+    state.participants = state.participants.filter((p) => p.id !== personId);
+    if (openDiscountId === personId) openDiscountId = null;
+    if (openHelpId === personId) openHelpId = null;
+
+    rebalanceToTotal();
+    saveState();
+    return target.name;
+  }
+
   function setParticipantCount(newCount) {
     const count = Math.max(1, Math.min(20, Math.round(newCount) || 1));
     const current = state.participants.length;
     if (count > current) {
       for (let i = current; i < count; i++) {
+        const newId = uid();
+        animateEnterIds.add(newId);
         state.participants.push({
-          id: uid(),
+          id: newId,
           name: `Friend ${i + 1}`,
           amount: 0,
           pinned: false,
           paid: false,
+          helps: [],
           color: AVATAR_COLORS[i % AVATAR_COLORS.length]
         });
       }
       resetEqualSplit();
     } else if (count < current) {
+      const removedIds = new Set(state.participants.slice(count).map((p) => p.id));
       state.participants = state.participants.slice(0, count);
+      state.participants.forEach((p) => {
+        p.helps = getHelps(p).filter((h) => !removedIds.has(h.by));
+      });
       rebalanceToTotal();
       saveState();
     }
@@ -341,6 +489,7 @@
     participantsList: document.getElementById('participants-list'),
     shareCanvas: document.getElementById('share-canvas'),
     receiverNameInput: document.getElementById('receiver-name-input'),
+    thankYouInput: document.getElementById('thank-you-input'),
     optAutoCrop: document.getElementById('opt-auto-crop'),
     optShowPaid: document.getElementById('opt-show-paid'),
     btnResetQr: document.getElementById('btn-reset-qr'),
@@ -401,6 +550,263 @@
     img.src = src;
   }
 
+  // Detect exact QR square via 1:1:3:1:1 finder patterns (works on any bank/KHQR card, screenshot, or cropped QR)
+  function detectQrSquare(img) {
+    const maxDim = 600;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const sw = Math.max(1, Math.round(img.width * scale));
+    const sh = Math.max(1, Math.round(img.height * scale));
+
+    const tmp = document.createElement('canvas');
+    tmp.width = sw;
+    tmp.height = sh;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true });
+    tctx.drawImage(img, 0, 0, sw, sh);
+    const data = tctx.getImageData(0, 0, sw, sh).data;
+
+    function checkFinderRatio(r0, r1, r2, r3, r4) {
+      const total = r0 + r1 + r2 + r3 + r4;
+      if (total < 14) return false;
+      const u = total / 7;
+      const tol = u * 0.55;
+      return (
+        Math.abs(r0 - u) <= tol &&
+        Math.abs(r1 - u) <= tol &&
+        Math.abs(r2 - 3 * u) <= tol * 2.2 &&
+        Math.abs(r3 - u) <= tol &&
+        Math.abs(r4 - u) <= tol
+      );
+    }
+
+    function buildDarkMask(mode) {
+      const mask = new Uint8Array(sw * sh);
+      for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const a = data[i + 3];
+        if (a < 128) continue;
+        if (mode === 'neutral') {
+          if (r < 110 && g < 110 && b < 110) mask[p] = 1;
+        } else {
+          if (0.299 * r + 0.587 * g + 0.114 * b < 125) mask[p] = 1;
+        }
+      }
+      return mask;
+    }
+
+    function findWithMask(mask) {
+      function verifyVertical(cx, cy, uEst) {
+        if (cx < 0 || cx >= sw || !mask[cy * sw + cx]) return null;
+        let y0 = cy;
+        while (y0 > 0 && mask[(y0 - 1) * sw + cx]) y0--;
+        let y1 = cy;
+        while (y1 < sh - 1 && mask[(y1 + 1) * sw + cx]) y1++;
+        const cBlack = y1 - y0 + 1;
+
+        let uw0 = y0 - 1;
+        while (uw0 >= 0 && !mask[uw0 * sw + cx]) uw0--;
+        const uWhite = y0 - 1 - uw0;
+        if (uWhite <= 0 || uw0 < 0) return null;
+
+        let ub0 = uw0;
+        while (ub0 >= 0 && mask[ub0 * sw + cx]) ub0--;
+        const uBlack = uw0 - ub0;
+
+        let dw1 = y1 + 1;
+        while (dw1 < sh && !mask[dw1 * sw + cx]) dw1++;
+        const dWhite = dw1 - (y1 + 1);
+        if (dWhite <= 0 || dw1 >= sh) return null;
+
+        let db1 = dw1;
+        while (db1 < sh && mask[db1 * sw + cx]) db1++;
+        const dBlack = db1 - dw1;
+
+        if (!checkFinderRatio(uBlack, uWhite, cBlack, dWhite, dBlack)) return null;
+        const vTotal = uBlack + uWhite + cBlack + dWhite + dBlack;
+        const vU = vTotal / 7;
+        if (Math.abs(vU - uEst) > Math.max(uEst, vU) * 0.45) return null;
+        return { cy: (ub0 + 1 + db1 - 1) / 2, u: vU };
+      }
+
+      const candidates = [];
+      for (let y = 0; y < sh; y += 2) {
+        const rowOff = y * sw;
+        const runs = [];
+        let cur = mask[rowOff];
+        let st = 0;
+        let cnt = 1;
+        for (let x = 1; x < sw; x++) {
+          const v = mask[rowOff + x];
+          if (v === cur) {
+            cnt++;
+          } else {
+            runs.push([cur, st, cnt]);
+            cur = v;
+            st = x;
+            cnt = 1;
+          }
+        }
+        runs.push([cur, st, cnt]);
+
+        for (let i = 0; i <= runs.length - 5; i++) {
+          if (!runs[i][0]) continue;
+          const r0 = runs[i][2];
+          const r1 = runs[i + 1][2];
+          const r2 = runs[i + 2][2];
+          const r3 = runs[i + 3][2];
+          const r4 = runs[i + 4][2];
+          if (!checkFinderRatio(r0, r1, r2, r3, r4)) continue;
+          const total = r0 + r1 + r2 + r3 + r4;
+          const u = total / 7;
+          const cx = runs[i][1] + total / 2;
+          const vRes = verifyVertical(Math.round(cx), y, u);
+          if (vRes) {
+            candidates.push({ x: cx, y: vRes.cy, u: (u + vRes.u) / 2 });
+          }
+        }
+      }
+
+      const clusters = [];
+      for (const c of candidates) {
+        let merged = false;
+        for (const cl of clusters) {
+          const dist = Math.hypot(c.x - cl.x, c.y - cl.y);
+          if (dist < Math.max(cl.u, c.u) * 3.0) {
+            const n = cl.n;
+            cl.x = (cl.x * n + c.x) / (n + 1);
+            cl.y = (cl.y * n + c.y) / (n + 1);
+            cl.u = (cl.u * n + c.u) / (n + 1);
+            cl.n = n + 1;
+            merged = true;
+            break;
+          }
+        }
+        if (!merged) clusters.push({ x: c.x, y: c.y, u: c.u, n: 1 });
+      }
+
+      clusters.sort((a, b) => b.n - a.n);
+      const top = clusters.slice(0, 14);
+      let bestTri = null;
+      let bestScore = -1;
+
+      for (let i = 0; i < top.length; i++) {
+        for (let j = i + 1; j < top.length; j++) {
+          for (let k = j + 1; k < top.length; k++) {
+            const a = top[i];
+            const b = top[j];
+            const c = top[k];
+            const minU = Math.min(a.u, b.u, c.u);
+            const maxU = Math.max(a.u, b.u, c.u);
+            if (maxU / minU > 1.55) continue;
+
+            const ds = [
+              Math.hypot(a.x - b.x, a.y - b.y),
+              Math.hypot(b.x - c.x, b.y - c.y),
+              Math.hypot(c.x - a.x, c.y - a.y)
+            ].sort((p, q) => p - q);
+
+            if (ds[0] < 10 * minU) continue;
+            if (Math.abs(ds[0] - ds[1]) / ds[1] > 0.16) continue;
+            const leg = (ds[0] + ds[1]) / 2;
+            if (Math.abs(ds[2] / leg - Math.SQRT2) > 0.18) continue;
+
+            const score = a.n + b.n + c.n + ds[0] * 0.1;
+            if (score > bestScore) {
+              bestScore = score;
+              bestTri = [a, b, c];
+            }
+          }
+        }
+      }
+
+      if (!bestTri) return null;
+      const avgU = (bestTri[0].u + bestTri[1].u + bestTri[2].u) / 3;
+      const minCx = Math.min(bestTri[0].x, bestTri[1].x, bestTri[2].x);
+      const maxCx = Math.max(bestTri[0].x, bestTri[1].x, bestTri[2].x);
+      const minCy = Math.min(bestTri[0].y, bestTri[1].y, bestTri[2].y);
+      const maxCy = Math.max(bestTri[0].y, bestTri[1].y, bestTri[2].y);
+
+      // 3.75*u from finder center includes full 7-module finder + 0.25-module breathing margin
+      const half = 3.75 * avgU;
+      const x0 = (minCx - half) / scale;
+      const x1 = (maxCx + half) / scale;
+      const y0 = (minCy - half) / scale;
+      const y1 = (maxCy + half) / scale;
+      const side = Math.max(x1 - x0, y1 - y0);
+      const mx = (x0 + x1) / 2;
+      const my = (y0 + y1) / 2;
+      return { x: mx - side / 2, y: my - side / 2, w: side, h: side };
+    }
+
+    // Pass 1: pure dark neutral pixels (ignores red/blue/teal bank headers)
+    const neutralMask = buildDarkMask('neutral');
+    const tri1 = findWithMask(neutralMask);
+    if (tri1) return tri1;
+
+    // Pass 2: luminance threshold (supports dark-blue/themed QR codes)
+    const tri2 = findWithMask(buildDarkMask('luma'));
+    if (tri2) return tri2;
+
+    // Pass 3: dense dark-block fallback (for stylized dot QRs)
+    const rowCounts = new Int32Array(sh);
+    for (let y = 0; y < sh; y++) {
+      let c = 0;
+      const off = y * sw;
+      for (let x = 0; x < sw; x++) if (neutralMask[off + x]) c++;
+      rowCounts[y] = c;
+    }
+    const minRowDark = Math.max(12, Math.floor(sw * 0.1));
+    let bestBand = null;
+    let curStart = -1;
+    let gap = 0;
+    for (let y = 0; y < sh; y++) {
+      if (rowCounts[y] >= minRowDark) {
+        if (curStart === -1) curStart = y;
+        gap = 0;
+      } else if (curStart !== -1) {
+        gap++;
+        if (gap > Math.max(6, Math.round(sh * 0.02))) {
+          const end = y - gap;
+          if (!bestBand || end - curStart > bestBand.h) {
+            bestBand = { y0: curStart, y1: end, h: end - curStart + 1 };
+          }
+          curStart = -1;
+          gap = 0;
+        }
+      }
+    }
+    if (curStart !== -1) {
+      const end = sh - 1 - gap;
+      if (!bestBand || end - curStart > bestBand.h) {
+        bestBand = { y0: curStart, y1: end, h: end - curStart + 1 };
+      }
+    }
+    if (bestBand && bestBand.h > sh * 0.18) {
+      let minX = sw;
+      let maxX = 0;
+      for (let y = bestBand.y0; y <= bestBand.y1; y++) {
+        const off = y * sw;
+        for (let x = 0; x < sw; x++) {
+          if (neutralMask[off + x]) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+          }
+        }
+      }
+      const bw = maxX - minX + 1;
+      const bh = bestBand.h;
+      if (bw > sw * 0.2 && Math.max(bw, bh) / Math.min(bw, bh) < 1.35) {
+        const side = Math.max(bw, bh) / scale;
+        const mx = (minX + maxX + 1) / 2 / scale;
+        const my = (bestBand.y0 + bestBand.y1 + 1) / 2 / scale;
+        return { x: mx - side / 2, y: my - side / 2, w: side, h: side };
+      }
+    }
+
+    return null;
+  }
+
   // Client-side QR Uploader (auto-crops only QR square when Auto-crop is enabled, or fits cleanly as-is)
   function handleUploadedQr(file) {
     const autoCrop = el.optAutoCrop ? el.optAutoCrop.checked : true;
@@ -416,73 +822,53 @@
         octx.fillStyle = '#ffffff';
         octx.fillRect(0, 0, outSize, outSize);
 
-        if (!autoCrop) {
+        const detected = autoCrop ? detectQrSquare(img) : null;
+        if (detected) {
+          const sx = Math.max(0, Math.floor(detected.x));
+          const sy = Math.max(0, Math.floor(detected.y));
+          const ex = Math.min(img.width, Math.ceil(detected.x + detected.w));
+          const ey = Math.min(img.height, Math.ceil(detected.y + detected.h));
+          const sw = Math.max(1, ex - sx);
+          const sh = Math.max(1, ey - sy);
+          const pad = Math.round(outSize * 0.055);
+          const maxSide = outSize - pad * 2;
+          const fit = Math.min(maxSide / sw, maxSide / sh);
+          const dw = sw * fit;
+          const dh = sh * fit;
+          octx.drawImage(img, sx, sy, sw, sh, (outSize - dw) / 2, (outSize - dh) / 2, dw, dh);
+        } else {
+          // Fit full image cleanly without cutting anything off
           const pad = 12;
           const maxSide = outSize - pad * 2;
-          const scale = Math.min(maxSide / img.width, maxSide / img.height);
-          const dw = img.width * scale;
-          const dh = img.height * scale;
+          const fit = Math.min(maxSide / img.width, maxSide / img.height);
+          const dw = img.width * fit;
+          const dh = img.height * fit;
           octx.drawImage(img, (outSize - dw) / 2, (outSize - dh) / 2, dw, dh);
-        } else {
-          const tmp = document.createElement('canvas');
-          tmp.width = img.width;
-          tmp.height = img.height;
-          const tctx = tmp.getContext('2d', { willReadFrequently: true });
-          tctx.drawImage(img, 0, 0);
-
-          const isTallCard = img.height > img.width * 1.15;
-          const yStart = isTallCard ? Math.floor(img.height * 0.30) : Math.floor(img.height * 0.04);
-          const yEnd = isTallCard ? Math.floor(img.height * 0.76) : Math.floor(img.height * 0.96);
-          const xStart = isTallCard ? Math.floor(img.width * 0.16) : Math.floor(img.width * 0.04);
-          const xEnd = isTallCard ? Math.floor(img.width * 0.84) : Math.floor(img.width * 0.96);
-
-          const region = tctx.getImageData(xStart, yStart, xEnd - xStart, yEnd - yStart);
-          const d = region.data;
-          const rw = region.width;
-          const rh = region.height;
-
-          let minX = rw, maxX = 0, minY = rh, maxY = 0;
-          let found = false;
-          for (let y = 0; y < rh; y++) {
-            for (let x = 0; x < rw; x++) {
-              const idx = (y * rw + x) * 4;
-              if (d[idx] < 65 && d[idx + 1] < 65 && d[idx + 2] < 65) {
-                if (x < minX) minX = x;
-                if (x > maxX) maxX = x;
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
-                found = true;
-              }
-            }
-          }
-
-          if (found && maxX - minX > 40 && maxY - minY > 40) {
-            const sx = xStart + minX;
-            const sy = yStart + minY;
-            const sw = maxX - minX + 1;
-            const sh = maxY - minY + 1;
-            const side = Math.max(sw, sh);
-            const pad = Math.round(outSize * 0.055);
-            const drawSize = outSize - pad * 2;
-            octx.drawImage(img, sx - (side - sw) / 2, sy - (side - sh) / 2, side, side, pad, pad, drawSize, drawSize);
-          } else {
-            const side = Math.min(img.width, img.height);
-            const sx = (img.width - side) / 2;
-            const sy = (img.height - side) / 2;
-            octx.drawImage(img, sx, sy, side, side, 20, 20, outSize - 40, outSize - 40);
-          }
         }
 
         state.customQrDataUrl = out.toDataURL('image/png');
         saveState();
         loadQrImage(() => {
           renderShareCanvas();
-          showToast(autoCrop ? 'QR cropped & ready to share!' : 'QR uploaded & ready to share!');
+          showToast(detected ? 'QR auto-cropped cleanly!' : 'QR fitted & ready to share!');
         });
       };
       img.src = reader.result;
     };
     reader.readAsDataURL(file);
+  }
+
+  // Lightweight motion state (triggers purposeful, non-jarring animations)
+  let hasRenderedOnce = false;
+  const animateEnterIds = new Set();
+  let flashPaidId = null;
+  let flashPill = null;
+
+  function pulseElement(node, cls) {
+    if (!node) return;
+    node.classList.remove(cls);
+    void node.offsetWidth;
+    node.classList.add(cls);
   }
 
   // Update summary bar without losing focus
@@ -498,10 +884,12 @@
       })
       .join('');
 
-    el.allocationText.textContent = `Total fixed: ${formatMoney(fromUnits(sumU))}`;
+    el.allocationText.textContent = `Total Fixed: ${formatMoney(fromUnits(sumU))}`;
 
     const paidCount = state.participants.filter((p) => p.paid).length;
-    el.paidSummary.textContent = `${paidCount} / ${state.participants.length} paid`;
+    const allPaid = state.participants.length > 0 && paidCount === state.participants.length;
+    el.paidSummary.textContent = allPaid ? 'All Paid ✓' : `${paidCount} / ${state.participants.length} Paid`;
+    el.paidSummary.classList.toggle('all-paid', allPaid);
 
     const anyPinned = state.participants.some((p) => p.pinned);
     el.btnUnlockAll.classList.toggle('hidden', !anyPinned);
@@ -571,6 +959,7 @@
     el.eventTitleInput.value = state.title;
     el.eventLocationInput.value = state.location || '';
     el.receiverNameInput.value = state.receiverName;
+    if (el.thankYouInput) el.thankYouInput.value = state.thankYouNote ?? '';
     el.optShowPaid.checked = state.showPaidOnImage;
 
     if (document.activeElement !== el.totalInput) {
@@ -579,26 +968,40 @@
 
     const pctMap = getExactPctMap();
     const maxVal = Math.max(0.01, state.total || 1);
+    const staggerAll = !hasRenderedOnce;
 
     el.participantsList.innerHTML = state.participants
-      .map((p) => {
+      .map((p, idx) => {
         const initial = (p.name.trim()[0] || '?').toUpperCase();
         const pctStr = pctMap[p.id] || '0';
         const fillPct = state.total > 0 ? Math.min(100, (p.amount / state.total) * 100) : 0;
         const dLabel = discountLabel(p);
+        const activeHelps = getHelps(p);
+        const hLabel = helpLabel(p);
         const isOpen = openDiscountId === p.id;
+        const isHelpOpen = openHelpId === p.id;
+        const canRemove = state.participants.length > 1;
+        const otherHelpers = state.participants.filter((x) => x.id !== p.id);
+        const helpedIds = new Set(activeHelps.map((h) => h.by));
+        const nextUnusedHelper = otherHelpers.find((x) => !helpedIds.has(x.id));
+        const defaultHelperId = nextUnusedHelper ? nextUnusedHelper.id : (otherHelpers[0] ? otherHelpers[0].id : '');
+        const enterCls = staggerAll || animateEnterIds.has(p.id) ? 'card-enter' : '';
+        const paidCls = flashPaidId === p.id ? 'just-paid' : '';
+        const pinPop = flashPill && flashPill.id === p.id && flashPill.action === 'pin' ? 'pop-anim' : '';
+        const paidPop = flashPill && flashPill.id === p.id && flashPill.action === 'paid' ? 'pop-anim' : '';
         return `
-          <article class="person-card ${p.pinned ? 'is-pinned' : ''}" data-id="${p.id}">
+          <article class="person-card ${p.pinned ? 'is-pinned' : ''} ${enterCls} ${paidCls}" data-id="${p.id}" style="--i:${staggerAll ? idx : 0};">
             <div class="person-top">
               <div class="avatar" style="background:${p.color};">${esc(initial)}</div>
-              <input type="text" class="person-name-input" data-field="name" value="${esc(p.name)}" placeholder="Participant name" aria-label="Participant name" />
+              <input type="text" class="person-name-input" data-field="name" value="${esc(p.name)}" placeholder="Participant Name" aria-label="Participant name" />
               <div class="person-badges">
-                <button type="button" class="pill-toggle ${p.pinned ? 'pinned' : ''}" data-action="pin" title="Pin amount so adjusting others won't change this person">
+                <button type="button" class="pill-toggle ${p.pinned ? 'pinned' : ''} ${pinPop}" data-action="pin" title="Pin amount so adjusting others won't change this person">
                   ${p.pinned ? 'Pinned' : 'Auto'}
                 </button>
-                <button type="button" class="pill-toggle ${p.paid ? 'paid' : ''}" data-action="paid" title="Mark as paid">
+                <button type="button" class="pill-toggle ${p.paid ? 'paid' : ''} ${paidPop}" data-action="paid" title="Mark as paid">
                   ${p.paid ? '✓ Paid' : 'Unpaid'}
                 </button>
+                ${canRemove ? `<button type="button" class="btn-remove-person" data-action="remove" title="Remove ${esc(p.name)}" aria-label="Remove ${esc(p.name)}">×</button>` : ''}
               </div>
             </div>
 
@@ -629,26 +1032,69 @@
             </div>
 
             <div class="discount-bar-row">
-              <button type="button" class="pill-toggle ${dLabel ? 'discounted' : ''}" data-action="toggle-discount">
-                ${dLabel ? `Discount: ${esc(dLabel)}` : '+ Discount'}
-              </button>
-              ${dLabel ? `<button type="button" class="text-link" data-action="clear-discount">Remove</button>` : ''}
+              <div class="card-tools-left">
+                <button type="button" class="pill-toggle ${dLabel ? 'discounted' : ''}" data-action="toggle-discount" title="Split discount across everyone else">
+                  ${dLabel ? `Discount: ${esc(dLabel)}` : '+ Discount'}
+                </button>
+                ${otherHelpers.length ? `
+                  <button type="button" class="pill-toggle ${hLabel ? 'helped' : ''}" data-action="toggle-help" title="Share part or all of this bill with chosen friend(s) without affecting others">
+                    ${hLabel ? esc(hLabel) : '+ Bill Share'}
+                  </button>
+                ` : ''}
+              </div>
+              ${dLabel ? `<button type="button" class="text-link" data-action="clear-discount">Clear Discount</button>` : ''}
+              ${hLabel ? `<button type="button" class="text-link" data-action="clear-help">Clear Share</button>` : ''}
             </div>
 
             ${isOpen ? `
               <div class="discount-panel">
+                <p class="help-hint">Discount Spreads the Difference Across All Other Unlocked Friends</p>
                 <div class="discount-chips">
-                  <button type="button" class="disc-chip ${p.discountType === 'pct' && p.discountValue === 25 ? 'active' : ''}" data-action="quick-discount" data-pct="25">25% off</button>
-                  <button type="button" class="disc-chip ${p.discountType === 'pct' && p.discountValue === 50 ? 'active' : ''}" data-action="quick-discount" data-pct="50">50% off</button>
+                  <button type="button" class="disc-chip ${p.discountType === 'pct' && p.discountValue === 25 ? 'active' : ''}" data-action="quick-discount" data-pct="25">25% Off</button>
+                  <button type="button" class="disc-chip ${p.discountType === 'pct' && p.discountValue === 50 ? 'active' : ''}" data-action="quick-discount" data-pct="50">50% Off</button>
                   <button type="button" class="disc-chip ${p.discountType === 'pct' && p.discountValue === 100 ? 'active' : ''}" data-action="quick-discount" data-pct="100">Free</button>
                 </div>
                 <div class="discount-custom-row">
-                  <input type="number" inputmode="decimal" min="0" step="any" class="disc-input" data-role="disc-val" value="${p.discountValue || ''}" placeholder="Custom off" aria-label="Custom discount amount" />
+                  <input type="number" inputmode="decimal" min="0" step="any" class="disc-input" data-role="disc-val" value="${p.discountValue || ''}" placeholder="Custom Off" aria-label="Custom discount amount" />
                   <select class="disc-select" data-role="disc-type" aria-label="Discount type">
-                    <option value="pct" ${p.discountType !== 'amt' ? 'selected' : ''}>% off</option>
-                    <option value="amt" ${p.discountType === 'amt' ? 'selected' : ''}>${info.symbol} off</option>
+                    <option value="pct" ${p.discountType !== 'amt' ? 'selected' : ''}>% Off</option>
+                    <option value="amt" ${p.discountType === 'amt' ? 'selected' : ''}>${info.symbol} Off</option>
                   </select>
                   <button type="button" class="btn btn-primary btn-xs" data-action="apply-custom-discount">Apply</button>
+                </div>
+              </div>
+            ` : ''}
+
+            ${isHelpOpen && otherHelpers.length ? `
+              <div class="discount-panel help-panel">
+                <p class="help-hint">Share Part or All with Chosen Friend(s) — Others Stay Untouched</p>
+                ${activeHelps.length ? `
+                  <div class="help-active-list">
+                    ${activeHelps.map((h) => {
+                      const ho = state.participants.find((x) => x.id === h.by);
+                      return `<span class="help-active-chip">${esc(ho?.name || 'Friend')} -${formatMoney(h.amount)} <button type="button" class="help-chip-x" data-action="remove-one-help" data-helper-id="${h.by}" aria-label="Remove bill share">×</button></span>`;
+                    }).join('')}
+                  </div>
+                ` : ''}
+                <div class="helper-pick-label">Tap 1 or More Friends to Pay This Share:</div>
+                <div class="helper-pick-list">
+                  ${otherHelpers.map((h) => {
+                    const sel = h.id === defaultHelperId;
+                    return `<button type="button" class="helper-pick-chip ${sel ? 'selected' : ''}" data-action="toggle-helper-pick" data-helper-id="${h.id}"><span class="pick-check">${sel ? '✓' : '+'}</span>${esc(h.name || 'Friend')}</button>`;
+                  }).join('')}
+                </div>
+                <div class="discount-chips">
+                  <button type="button" class="disc-chip" data-action="quick-help" data-pct="25">Share 25%</button>
+                  <button type="button" class="disc-chip" data-action="quick-help" data-pct="50">Share 50%</button>
+                  <button type="button" class="disc-chip" data-action="quick-help" data-pct="100">Cover Rest</button>
+                </div>
+                <div class="discount-custom-row">
+                  <input type="number" inputmode="decimal" min="0" step="any" class="disc-input" data-role="help-val" value="" placeholder="Amount to Share" aria-label="Custom bill share amount" />
+                  <select class="disc-select" data-role="help-type" aria-label="Help amount type">
+                    <option value="amt" selected>${info.symbol} Cover</option>
+                    <option value="pct">% Cover</option>
+                  </select>
+                  <button type="button" class="btn btn-primary btn-xs" data-action="apply-custom-help">Add</button>
                 </div>
               </div>
             ` : ''}
@@ -657,6 +1103,10 @@
       })
       .join('');
 
+    hasRenderedOnce = true;
+    animateEnterIds.clear();
+    flashPaidId = null;
+    flashPill = null;
     updateSummaryBar();
   }
 
@@ -671,6 +1121,33 @@
     ctx.closePath();
   }
 
+  function wrapCanvasLines(ctx, text, maxWidth, maxLines = 2) {
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const lines = [];
+    let current = words[0];
+    for (let i = 1; i < words.length; i++) {
+      const next = `${current} ${words[i]}`;
+      if (ctx.measureText(next).width <= maxWidth) {
+        current = next;
+      } else {
+        lines.push(current);
+        current = words[i];
+        if (lines.length === maxLines - 1) {
+          const rest = words.slice(i).join(' ');
+          let clipped = rest;
+          while (ctx.measureText(clipped).width > maxWidth && clipped.length > 4) {
+            clipped = clipped.slice(0, -1);
+          }
+          current = clipped !== rest ? `${clipped.trim()}…` : clipped;
+          break;
+        }
+      }
+    }
+    lines.push(current);
+    return lines.slice(0, maxLines);
+  }
+
   function renderShareCanvas() {
     const canvas = el.shareCanvas;
     if (!canvas) return;
@@ -678,145 +1155,211 @@
 
     const W = 1080;
     const padX = 76;
-    const rowH = 110;
+    const rowH = 112;
     const listH = state.participants.length * rowH;
     const qrBoxSize = 420;
+    const fontStack = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
     const hasLocation = Boolean(state.location && state.location.trim());
-    const headerExtra = hasLocation ? 38 : 0;
-    const headerBannerH = 224 + headerExtra;
-    const headerH = 268 + headerExtra;
-    const qrSectionH = qrBoxSize + 224;
-    const H = headerH + listH + qrSectionH + 120;
+    const headerExtra = hasLocation ? 54 : 0;
+    const headerBannerH = 248 + headerExtra;
+    const headerH = 294 + headerExtra;
+    const noteText = (state.thankYouNote || '').trim();
+    ctx.font = `600 25px ${fontStack}`;
+    const noteLines = noteText ? wrapCanvasLines(ctx, noteText, W - padX * 2 - 120, 2) : [];
+    const noteBoxH = noteLines.length ? (noteLines.length === 1 ? 66 : 102) : 0;
+    const bayTopEst = 452 + headerExtra + listH;
+    const bayHEst = qrBoxSize + (noteLines.length ? 236 + noteBoxH : 216);
+    const H = bayTopEst + bayHEst + 76;
 
     canvas.width = W;
     canvas.height = H;
 
     const isDark = state.cardStyle === 'dark';
-    const bgCard = isDark ? '#111e30' : '#ffffff';
-    const borderCol = isDark ? '#263d5c' : '#d6e7fb';
-    const dividerCol = isDark ? 'rgba(92, 134, 186, 0.22)' : '#e7f1fd';
-    const textMain = isDark ? '#f0f7ff' : '#0c223d';
-    const textMuted = isDark ? '#8eaad0' : '#5a7494';
+    const bgCard = isDark ? '#101d30' : '#ffffff';
+    const borderCol = isDark ? 'rgba(92, 142, 206, 0.34)' : '#cfe3fb';
+    const dividerCol = isDark ? 'rgba(92, 134, 186, 0.20)' : '#e8f2fd';
+    const textMain = isDark ? '#f2f8ff' : '#091d36';
+    const textMuted = isDark ? '#8eaad0' : '#587394';
 
-    // Soft atmospheric outer backdrop
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    // Atmospheric outer backdrop with subtle ambient glow
+    const bgGrad = ctx.createLinearGradient(0, 0, W, H);
     if (isDark) {
-      bgGrad.addColorStop(0, '#071221');
-      bgGrad.addColorStop(1, '#0d1d33');
+      bgGrad.addColorStop(0, '#050d1a');
+      bgGrad.addColorStop(0.5, '#09172b');
+      bgGrad.addColorStop(1, '#0c1f38');
     } else {
-      bgGrad.addColorStop(0, '#dceeff');
-      bgGrad.addColorStop(0.55, '#edf6ff');
-      bgGrad.addColorStop(1, '#f7fbff');
+      bgGrad.addColorStop(0, '#d2e8ff');
+      bgGrad.addColorStop(0.45, '#e8f4ff');
+      bgGrad.addColorStop(1, '#f6faff');
     }
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // Main receipt card with soft elevated shadow
+    // Subtle radial light bloom behind the pass
+    const bloom = ctx.createRadialGradient(W * 0.5, 220, 60, W * 0.5, 260, 620);
+    bloom.addColorStop(0, isDark ? 'rgba(52, 138, 255, 0.22)' : 'rgba(62, 155, 255, 0.22)');
+    bloom.addColorStop(1, 'rgba(62, 155, 255, 0)');
+    ctx.fillStyle = bloom;
+    ctx.fillRect(0, 0, W, H);
+
+    // Main Digital Payment Pass Card
     ctx.save();
-    ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(24, 78, 152, 0.11)';
-    ctx.shadowBlur = 42;
-    ctx.shadowOffsetY = 14;
-    drawRoundRect(ctx, 44, 44, W - 88, H - 88, 44);
+    ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.52)' : 'rgba(18, 70, 145, 0.14)';
+    ctx.shadowBlur = 48;
+    ctx.shadowOffsetY = 18;
+    drawRoundRect(ctx, 44, 44, W - 88, H - 88, 46);
     ctx.fillStyle = bgCard;
     ctx.fill();
     ctx.restore();
 
-    drawRoundRect(ctx, 44, 44, W - 88, H - 88, 44);
+    drawRoundRect(ctx, 44, 44, W - 88, H - 88, 46);
     ctx.lineWidth = 2;
     ctx.strokeStyle = borderCol;
     ctx.stroke();
 
-    // Top Modern Light Blue Header Banner
+    // Luminous Modern Azure Header Banner
     const headerGrad = ctx.createLinearGradient(44, 44, W - 44, 44 + headerBannerH);
-    headerGrad.addColorStop(0, '#4ca8ff');
-    headerGrad.addColorStop(1, '#2171e5');
+    headerGrad.addColorStop(0, '#53b6ff');
+    headerGrad.addColorStop(0.55, '#227ef3');
+    headerGrad.addColorStop(1, '#145ad1');
 
     ctx.save();
-    drawRoundRect(ctx, 44, 44, W - 88, headerBannerH, 44);
+    drawRoundRect(ctx, 44, 44, W - 88, headerBannerH, 46);
     ctx.clip();
     ctx.fillStyle = headerGrad;
     ctx.fillRect(44, 44, W - 88, headerBannerH);
 
-    // Subtle soft translucent geometric circles for airy modern depth
+    // Soft modern glass orbs & subtle sheen arc
+    const orb1 = ctx.createRadialGradient(W - 120, 56, 10, W - 120, 56, 220);
+    orb1.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
+    orb1.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = orb1;
+    ctx.fillRect(W - 360, 0, 360, 300);
+
     ctx.beginPath();
-    ctx.arc(W - 110, 62, 160, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.arc(W - 220, headerBannerH + 74, 165, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
     ctx.fill();
+
     ctx.beginPath();
-    ctx.arc(W - 230, headerBannerH + 56, 130, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
+    ctx.arc(110, 44 + headerBannerH, 130, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
     ctx.fill();
     ctx.restore();
 
-    // Flatten bottom edge of banner cleanly
+    // Flatten bottom edge of header cleanly
     ctx.save();
     ctx.beginPath();
-    ctx.rect(44, 44 + headerBannerH - 44, W - 88, 44);
+    ctx.rect(44, 44 + headerBannerH - 46, W - 88, 46);
     ctx.clip();
     ctx.fillStyle = headerGrad;
     ctx.fillRect(44, 44, W - 88, headerBannerH);
     ctx.restore();
 
-    const fontStack = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
     const todayStr = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
-    // Title & Date
-    ctx.fillStyle = 'rgba(255,255,255,0.88)';
-    ctx.font = `700 25px ${fontStack}`;
-    ctx.textAlign = 'left';
-    ctx.fillText(todayStr.toUpperCase() + `  ·  ${state.participants.length} PEOPLE`, padX + 22, 114);
-
+    // Top-left frosted "MEAL SPLIT" badge + date/people meta
+    const brandPillX = padX + 22;
+    const brandPillY = 82;
+    ctx.font = `800 20px ${fontStack}`;
+    const brandLabel = 'MEAL SPLIT';
+    const brandPillW = ctx.measureText(brandLabel).width + 30;
+    drawRoundRect(ctx, brandPillX, brandPillY, brandPillW, 36, 18);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.20)';
+    ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.font = `800 46px ${fontStack}`;
-    const displayTitle = (state.title || 'Meal Split').slice(0, 26);
-    ctx.fillText(displayTitle, padX + 22, 174);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(brandLabel, brandPillX + brandPillW / 2, brandPillY + 19);
 
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
+    ctx.font = `600 23px ${fontStack}`;
+    ctx.fillText(`${todayStr}  ·  ${state.participants.length} People`, brandPillX + brandPillW + 16, brandPillY + 19);
+    ctx.textBaseline = 'alphabetic';
+
+    // Meal Title
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `800 48px ${fontStack}`;
+    const displayTitle = (state.title || 'Meal Split').slice(0, 24);
+    ctx.fillText(displayTitle, padX + 22, 188);
+
+    // Optional Location Frosted Pill
     if (hasLocation) {
-      const pinX = padX + 33;
-      const pinY = 219;
+      const locText = state.location.trim().slice(0, 38);
+      ctx.font = `600 24px ${fontStack}`;
+      const locTextW = ctx.measureText(locText).width;
+      const locPillX = padX + 22;
+      const locPillY = 212;
+      const locPillW = Math.min(540, locTextW + 64);
+      const locPillH = 44;
+
+      drawRoundRect(ctx, locPillX, locPillY, locPillW, locPillH, 22);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.17)';
+      ctx.fill();
+
+      const pinX = locPillX + 24;
+      const pinY = locPillY + 21;
       ctx.save();
-      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-      ctx.lineWidth = 2.8;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.arc(pinX, pinY - 3, 8.5, Math.PI, 0, false);
-      ctx.lineTo(pinX, pinY + 11);
+      ctx.arc(pinX, pinY - 3, 7.5, Math.PI, 0, false);
+      ctx.lineTo(pinX, pinY + 10);
       ctx.closePath();
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(pinX, pinY - 3, 2.8, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.arc(pinX, pinY - 3, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
       ctx.fill();
       ctx.restore();
 
-      ctx.fillStyle = 'rgba(255,255,255,0.95)';
-      ctx.font = `600 26px ${fontStack}`;
-      ctx.fillText(state.location.trim().slice(0, 42), padX + 54, 228);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(locText, locPillX + 44, locPillY + locPillH / 2 + 1);
+      ctx.textBaseline = 'alphabetic';
     }
 
-    // Total Amount on right side of header (auto-fit width cleanly)
+    // Right-aligned Total Bill + 100% badge
     ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(255,255,255,0.84)';
-    ctx.font = `700 24px ${fontStack}`;
-    ctx.fillText('TOTAL BILL (100%)', W - padX - 22, 114);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+    ctx.font = `700 22px ${fontStack}`;
+    ctx.fillText('TOTAL BILL', W - padX - 22, 108);
 
     const totalText = formatMoney(state.total);
-    let totalFontSize = 56;
+    let totalFontSize = 58;
     ctx.font = `800 ${totalFontSize}px ${fontStack}`;
-    while (ctx.measureText(totalText).width > 330 && totalFontSize > 34) {
+    while (ctx.measureText(totalText).width > 335 && totalFontSize > 34) {
       totalFontSize -= 4;
       ctx.font = `800 ${totalFontSize}px ${fontStack}`;
     }
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(totalText, W - padX - 22, 180);
+    ctx.fillText(totalText, W - padX - 22, 178);
 
-    // Participants Breakdown (Clean hairline list)
-    let y = 294 + headerExtra;
+    // Subtle "100% SPLIT" frosted micro-pill
+    const badgeTxt = '100% SPLIT';
+    ctx.font = `700 19px ${fontStack}`;
+    const bW = ctx.measureText(badgeTxt).width + 26;
+    const bX = W - padX - 22 - bW;
+    const bY = 196;
+    drawRoundRect(ctx, bX, bY, bW, 32, 16);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badgeTxt, bX + bW / 2, bY + 17);
+    ctx.textBaseline = 'alphabetic';
+
+    // Participants Breakdown
+    let y = 320 + headerExtra;
     const pctMap = getExactPctMap();
 
     state.participants.forEach((p, i) => {
       const boxH = rowH - 8;
 
-      // Subtle hairline divider between rows
       if (i > 0) {
         ctx.strokeStyle = dividerCol;
         ctx.lineWidth = 2;
@@ -826,18 +1369,23 @@
         ctx.stroke();
       }
 
-      // Soft Squircle Avatar
+      // Soft Squircle Avatar with gentle elevation
       const avatarX = padX + 22;
-      const avatarY = y + (boxH - 56) / 2;
-      drawRoundRect(ctx, avatarX, avatarY, 56, 56, 18);
+      const avatarY = y + (boxH - 58) / 2;
+      ctx.save();
+      ctx.shadowColor = isDark ? 'rgba(0,0,0,0.28)' : 'rgba(15, 37, 64, 0.15)';
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetY = 4;
+      drawRoundRect(ctx, avatarX, avatarY, 58, 58, 19);
       ctx.fillStyle = p.color;
       ctx.fill();
+      ctx.restore();
 
       ctx.fillStyle = '#ffffff';
       ctx.font = `800 26px ${fontStack}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText((p.name.trim()[0] || '?').toUpperCase(), avatarX + 28, avatarY + 29);
+      ctx.fillText((p.name.trim()[0] || '?').toUpperCase(), avatarX + 29, avatarY + 30);
 
       // Participant Name
       ctx.textAlign = 'left';
@@ -845,19 +1393,19 @@
       ctx.fillStyle = textMain;
       ctx.font = `700 34px ${fontStack}`;
       const cleanName = (p.name.trim() || `Friend ${i + 1}`).slice(0, 18);
-      ctx.fillText(cleanName, padX + 98, y + 46);
+      ctx.fillText(cleanName, padX + 100, y + 46);
 
       // Visual share bar under name
       const pctNum = parseFloat(pctMap[p.id] || '0');
-      const barX = padX + 98;
-      const barY = y + 66;
-      const barW = 195;
-      const barH = 9;
+      const barX = padX + 100;
+      const barY = y + 67;
+      const barW = 196;
+      const barH = 10;
       drawRoundRect(ctx, barX, barY, barW, barH, 5);
-      ctx.fillStyle = isDark ? '#1e334f' : '#e1effd';
+      ctx.fillStyle = isDark ? '#1c324f' : '#e2effd';
       ctx.fill();
       if (pctNum > 0) {
-        drawRoundRect(ctx, barX, barY, Math.max(10, (Math.min(100, pctNum) / 100) * barW), barH, 5);
+        drawRoundRect(ctx, barX, barY, Math.max(12, (Math.min(100, pctNum) / 100) * barW), barH, 5);
         ctx.fillStyle = p.color;
         ctx.fill();
       }
@@ -879,6 +1427,22 @@
         tagX += dW + 12;
       }
 
+      const hLabel = helpLabel(p);
+      if (hLabel) {
+        ctx.font = `700 19px ${fontStack}`;
+        const hW = ctx.measureText(hLabel).width + 20;
+        drawRoundRect(ctx, tagX, barY - 10, hW, 28, 14);
+        ctx.fillStyle = isDark ? 'rgba(56, 189, 248, 0.18)' : 'rgba(14, 165, 233, 0.13)';
+        ctx.fill();
+        ctx.fillStyle = isDark ? '#7dd3fc' : '#0369a1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(hLabel, tagX + hW / 2, barY + 5);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        tagX += hW + 12;
+      }
+
       if (state.showPaidOnImage && p.paid) {
         ctx.fillStyle = '#10b981';
         ctx.font = `700 22px ${fontStack}`;
@@ -888,22 +1452,22 @@
       // Exact Amount (top right)
       ctx.textAlign = 'right';
       ctx.fillStyle = textMain;
-      ctx.font = `800 37px ${fontStack}`;
+      ctx.font = `800 38px ${fontStack}`;
       ctx.fillText(formatMoney(p.amount), W - padX - 22, y + 46);
 
-      // Clear Percentage Pill Badge (bottom right under amount)
+      // Sleek Percentage Pill Badge
       const pctLabel = `${pctMap[p.id] || '0'}%`;
-      ctx.font = `700 23px ${fontStack}`;
+      ctx.font = `700 22px ${fontStack}`;
       const pillTextW = ctx.measureText(pctLabel).width;
       const pillW = pillTextW + 26;
       const pillH = 34;
       const pillX = W - padX - 22 - pillW;
-      const pillY = y + 56;
+      const pillY = y + 57;
       drawRoundRect(ctx, pillX, pillY, pillW, pillH, 17);
-      ctx.fillStyle = isDark ? 'rgba(82, 165, 255, 0.20)' : 'rgba(37, 132, 244, 0.11)';
+      ctx.fillStyle = isDark ? 'rgba(78, 163, 255, 0.20)' : 'rgba(30, 125, 242, 0.10)';
       ctx.fill();
 
-      ctx.fillStyle = isDark ? '#7cc0ff' : '#176fd8';
+      ctx.fillStyle = isDark ? '#7cc2ff' : '#156ad6';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(pctLabel, pillX + pillW / 2, pillY + pillH / 2 + 1);
@@ -912,69 +1476,202 @@
       y += rowH;
     });
 
-    // Summary Verification Row
+    // Summary Verification Strip
     y += 10;
-    drawRoundRect(ctx, padX + 12, y - 4, W - padX * 2 - 24, 58, 18);
-    ctx.fillStyle = isDark ? '#182a42' : '#f1f7ff';
+    drawRoundRect(ctx, padX + 12, y - 4, W - padX * 2 - 24, 62, 20);
+    ctx.fillStyle = isDark ? '#172942' : '#f1f7ff';
     ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = isDark ? 'rgba(92, 142, 206, 0.22)' : '#dcebfb';
+    ctx.stroke();
 
     ctx.textAlign = 'left';
     ctx.fillStyle = textMuted;
-    ctx.font = `700 25px ${fontStack}`;
-    ctx.fillText(`Total · ${state.participants.length} people · 100%`, padX + 34, y + 33);
+    ctx.font = `700 24px ${fontStack}`;
+    ctx.fillText(`Total · ${state.participants.length} People · 100%`, padX + 36, y + 35);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = textMain;
-    ctx.font = `800 29px ${fontStack}`;
-    ctx.fillText(formatMoney(state.total), W - padX - 34, y + 34);
+    ctx.font = `800 30px ${fontStack}`;
+    ctx.fillText(formatMoney(state.total), W - padX - 36, y + 36);
 
-    // Dashed Divider
-    y += 82;
+    // Digital Ticket Perforation Notches + Dashed Tear Line
+    y += 90;
+    const notchR = 22;
     ctx.save();
     ctx.setLineDash([10, 12]);
     ctx.strokeStyle = borderCol;
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(padX + 18, y);
-    ctx.lineTo(W - padX - 18, y);
+    ctx.moveTo(44 + notchR + 14, y);
+    ctx.lineTo(W - 44 - notchR - 14, y);
     ctx.stroke();
     ctx.restore();
 
-    // QR Code Section (Cropped QR ONLY on sleek white scan box)
-    y += 42;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = textMuted;
-    ctx.font = `700 24px ${fontStack}`;
-    ctx.fillText('SCAN QR TO PAY', W / 2, y + 16);
+    // Left & Right ticket semi-circle cutouts matching backdrop
+    const notchFill = isDark ? '#0a192e' : '#ecf5ff';
+    ctx.save();
+    ctx.fillStyle = notchFill;
+    ctx.beginPath();
+    ctx.arc(44, y, notchR, -Math.PI / 2, Math.PI / 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(W - 44, y, notchR, Math.PI / 2, Math.PI * 1.5);
+    ctx.fill();
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(44, y, notchR, -Math.PI / 2, Math.PI / 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(W - 44, y, notchR, Math.PI / 2, Math.PI * 1.5);
+    ctx.stroke();
+    ctx.restore();
 
+    // Modern Tinted QR Payment Showcase Bay
+    const bayTop = y + 32;
+    const bayH = H - 44 - bayTop - 32;
+    drawRoundRect(ctx, padX + 8, bayTop, W - padX * 2 - 16, bayH, 34);
+    ctx.fillStyle = isDark ? '#15253c' : '#f4f9ff';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = isDark ? 'rgba(92, 142, 206, 0.22)' : '#deecfc';
+    ctx.stroke();
+
+    // Sleek "SCAN TO PAY" Pill Badge with Vector Scan Icon
+    const scanPillW = 248;
+    const scanPillH = 44;
+    const scanPillX = (W - scanPillW) / 2;
+    const scanPillY = bayTop + 28;
+    drawRoundRect(ctx, scanPillX, scanPillY, scanPillW, scanPillH, 22);
+    ctx.fillStyle = isDark ? 'rgba(78, 163, 255, 0.16)' : '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = isDark ? 'rgba(92, 160, 240, 0.30)' : '#d4e7fc';
+    ctx.stroke();
+
+    // Mini vector scan brackets inside pill
+    const icX = scanPillX + 28;
+    const icY = scanPillY + 13;
+    const icS = 18;
+    ctx.save();
+    ctx.strokeStyle = isDark ? '#7cc2ff' : '#1e7df2';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(icX, icY + 5); ctx.lineTo(icX, icY); ctx.lineTo(icX + 5, icY);
+    ctx.moveTo(icX + icS - 5, icY); ctx.lineTo(icX + icS, icY); ctx.lineTo(icX + icS, icY + 5);
+    ctx.moveTo(icX, icY + icS - 5); ctx.lineTo(icX, icY + icS); ctx.lineTo(icX + 5, icY + icS);
+    ctx.moveTo(icX + icS - 5, icY + icS); ctx.lineTo(icX + icS, icY + icS); ctx.lineTo(icX + icS, icY + icS - 5);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = isDark ? '#9ec9ff' : '#156ad6';
+    ctx.font = `800 22px ${fontStack}`;
+    ctx.fillText('SCAN TO PAY', icX + 30, scanPillY + scanPillH / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
+
+    // Elevated Pure-White QR Frame with Sleek Corner Viewfinder Brackets
     const qrX = (W - qrBoxSize) / 2;
-    const qrY = y + 40;
+    const qrY = scanPillY + scanPillH + 34;
 
     ctx.save();
-    ctx.shadowColor = isDark ? 'rgba(0,0,0,0.35)' : 'rgba(24, 78, 152, 0.09)';
-    ctx.shadowBlur = 24;
-    ctx.shadowOffsetY = 8;
-    drawRoundRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 30);
+    ctx.shadowColor = isDark ? 'rgba(0,0,0,0.42)' : 'rgba(20, 74, 150, 0.12)';
+    ctx.shadowBlur = 30;
+    ctx.shadowOffsetY = 12;
+    drawRoundRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 32);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
     ctx.restore();
 
-    drawRoundRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 30);
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = isDark ? '#2c4669' : '#d6e7fb';
+    drawRoundRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 32);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = isDark ? 'rgba(110, 175, 255, 0.35)' : '#d2e6fc';
     ctx.stroke();
 
+    // 4 Crisp Sky-Blue Viewfinder Corner Brackets outside QR box
+    const brOut = 14;
+    const brLen = 36;
+    const brRad = 22;
+    const bx0 = qrX - brOut;
+    const by0 = qrY - brOut;
+    const bx1 = qrX + qrBoxSize + brOut;
+    const by1 = qrY + qrBoxSize + brOut;
+    ctx.save();
+    ctx.strokeStyle = isDark ? '#58adff' : '#2584f4';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // Top-Left
+    ctx.beginPath();
+    ctx.moveTo(bx0, by0 + brLen);
+    ctx.arcTo(bx0, by0, bx0 + brLen, by0, brRad);
+    ctx.lineTo(bx0 + brLen, by0);
+    ctx.stroke();
+    // Top-Right
+    ctx.beginPath();
+    ctx.moveTo(bx1 - brLen, by0);
+    ctx.arcTo(bx1, by0, bx1, by0 + brLen, brRad);
+    ctx.lineTo(bx1, by0 + brLen);
+    ctx.stroke();
+    // Bottom-Left
+    ctx.beginPath();
+    ctx.moveTo(bx0, by1 - brLen);
+    ctx.arcTo(bx0, by1, bx0 + brLen, by1, brRad);
+    ctx.lineTo(bx0 + brLen, by1);
+    ctx.stroke();
+    // Bottom-Right
+    ctx.beginPath();
+    ctx.moveTo(bx1 - brLen, by1);
+    ctx.arcTo(bx1, by1, bx1, by1 - brLen, brRad);
+    ctx.lineTo(bx1, by1 - brLen);
+    ctx.stroke();
+    ctx.restore();
+
     if (qrImageObj) {
-      const innerPad = 20;
+      const innerPad = 22;
       ctx.drawImage(qrImageObj, qrX + innerPad, qrY + innerPad, qrBoxSize - innerPad * 2, qrBoxSize - innerPad * 2);
     }
 
     // Receiver label below QR
-    const labelY = qrY + qrBoxSize + 52;
-    if (state.receiverName && state.receiverName.trim()) {
+    const hasReceiver = Boolean(state.receiverName && state.receiverName.trim());
+    const labelY = qrY + qrBoxSize + 64;
+    if (hasReceiver) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = textMuted;
+      ctx.font = `700 18px ${fontStack}`;
+      ctx.fillText('PAY TO', W / 2, qrY + qrBoxSize + 36);
+
       ctx.fillStyle = textMain;
       ctx.font = `800 32px ${fontStack}`;
-      ctx.fillText(state.receiverName.trim(), W / 2, labelY);
+      ctx.fillText(state.receiverName.trim(), W / 2, labelY + 8);
+    }
+
+    // Thank you note footer pill
+    if (noteLines.length) {
+      const noteY = hasReceiver ? labelY + 36 : qrY + qrBoxSize + 38;
+      const pillX = padX + 36;
+      const pillW = W - padX * 2 - 72;
+      drawRoundRect(ctx, pillX, noteY, pillW, noteBoxH, 22);
+      ctx.fillStyle = isDark ? 'rgba(78, 163, 255, 0.14)' : '#ffffff';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = isDark ? 'rgba(92, 160, 240, 0.28)' : '#d2e6fc';
+      ctx.stroke();
+
+      ctx.fillStyle = isDark ? '#9ec9ff' : '#1b5cae';
+      ctx.font = `600 25px ${fontStack}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (noteLines.length === 1) {
+        ctx.fillText(noteLines[0], W / 2, noteY + noteBoxH / 2 + 1);
+      } else {
+        ctx.fillText(noteLines[0], W / 2, noteY + 34);
+        ctx.fillText(noteLines[1], W / 2, noteY + 69);
+      }
+      ctx.textBaseline = 'alphabetic';
     }
   }
 
@@ -986,11 +1683,14 @@
       '—'.repeat(24),
       ...state.participants.map((p) => {
         const mark = p.paid ? '✓' : '•';
-        const dLabel = discountLabel(p);
-        const tag = dLabel ? ` · ${dLabel}` : '';
-        return `${mark} ${p.name}: ${formatMoney(p.amount)} (${pctMap[p.id] || '0'}%${tag})`;
+        const tags = [discountLabel(p), helpLabel(p)].filter(Boolean);
+        const tagStr = tags.length ? ` · ${tags.join(' · ')}` : '';
+        return `${mark} ${p.name}: ${formatMoney(p.amount)} (${pctMap[p.id] || '0'}%${tagStr})`;
       })
     ];
+    if (state.thankYouNote && state.thankYouNote.trim()) {
+      lines.push('', state.thankYouNote.trim());
+    }
     return lines.join('\n');
   }
 
@@ -1077,8 +1777,8 @@
     if (!state.history.length) {
       el.historyList.innerHTML = `
         <div class="empty-state">
-          <strong>No saved meals yet</strong>
-          Tap "Save to history" on the Split tab to remember friend groups and bills.
+          <strong>No Saved Meals Yet</strong>
+          Tap "Save to History" on the Split Tab to Remember Friend Groups and Bills.
         </div>
       `;
       return;
@@ -1093,7 +1793,7 @@
             <div class="item-card-header">
               <div>
                 <h3 class="item-title">${esc(h.title)}</h3>
-                <p class="item-sub">${d} · ${h.participants.length} people${locPart}</p>
+                <p class="item-sub">${d} · ${h.participants.length} People${locPart}</p>
               </div>
               <div class="item-amount">${formatMoney(h.total, h.currency)}</div>
             </div>
@@ -1110,7 +1810,7 @@
             </div>
             <div class="item-actions">
               <button type="button" class="btn btn-danger-ghost btn-sm" data-h-action="delete">Delete</button>
-              <button type="button" class="btn btn-primary btn-sm" data-h-action="load">Load group</button>
+              <button type="button" class="btn btn-primary btn-sm" data-h-action="load">Load Group</button>
             </div>
           </article>
         `;
@@ -1126,7 +1826,10 @@
     const nav = document.querySelector(`.nav-item[data-tab="${tab}"]`);
     if (view) view.classList.add('active');
     if (nav) nav.classList.add('active');
-    if (tab === 'share') renderShareCanvas();
+    if (tab === 'share') {
+      renderShareCanvas();
+      pulseElement(el.shareCanvas, 'pass-reveal');
+    }
   }
 
   document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -1197,21 +1900,25 @@
   el.btnCountMinus.addEventListener('click', () => {
     setParticipantCount(state.participants.length - 1);
     renderParticipants();
+    pulseElement(el.segmentedBar, 'bar-pulse');
   });
 
   el.btnCountPlus.addEventListener('click', () => {
     setParticipantCount(state.participants.length + 1);
     renderParticipants();
+    pulseElement(el.segmentedBar, 'bar-pulse');
   });
 
   el.countInput.addEventListener('change', (e) => {
     setParticipantCount(parseInt(e.target.value, 10));
     renderParticipants();
+    pulseElement(el.segmentedBar, 'bar-pulse');
   });
 
   el.btnResetEqual.addEventListener('click', () => {
     resetEqualSplit();
     renderParticipants();
+    pulseElement(el.segmentedBar, 'bar-pulse');
     showToast('Split equally across everyone');
   });
 
@@ -1220,8 +1927,10 @@
       p.pinned = false;
       p.discountType = null;
       p.discountValue = 0;
+      p.helps = [];
     });
     openDiscountId = null;
+    openHelpId = null;
     saveState();
     renderParticipants();
     showToast('All participants set to Auto');
@@ -1237,19 +1946,30 @@
     const act = actionEl?.dataset.action;
     if (!act) return;
 
-    if (act === 'pin') {
+    if (act === 'remove') {
+      const removedName = removeParticipant(p.id);
+      if (removedName) {
+        renderParticipants();
+        pulseElement(el.segmentedBar, 'bar-pulse');
+        showToast(`Removed ${removedName}`);
+      }
+    } else if (act === 'pin') {
       p.pinned = !p.pinned;
       if (!p.pinned) {
         p.discountType = null;
         p.discountValue = 0;
       }
+      flashPill = { id: p.id, action: 'pin' };
       saveState();
       renderParticipants();
     } else if (act === 'paid') {
       p.paid = !p.paid;
+      if (p.paid) flashPaidId = p.id;
+      flashPill = { id: p.id, action: 'paid' };
       saveState();
       renderParticipants();
     } else if (act === 'toggle-discount') {
+      openHelpId = null;
       openDiscountId = openDiscountId === p.id ? null : p.id;
       renderParticipants();
     } else if (act === 'clear-discount') {
@@ -1262,7 +1982,8 @@
       applyDiscount(p.id, 'pct', pct);
       openDiscountId = null;
       renderParticipants();
-      showToast(`Applied ${pct >= 100 ? 'Free' : pct + '% off'} to ${p.name}`);
+      pulseElement(el.segmentedBar, 'bar-pulse');
+      showToast(`Applied ${pct >= 100 ? 'Free' : pct + '% Off'} to ${p.name}`);
     } else if (act === 'apply-custom-discount') {
       const valEl = card.querySelector('[data-role="disc-val"]');
       const typeEl = card.querySelector('[data-role="disc-type"]');
@@ -1271,7 +1992,51 @@
       applyDiscount(p.id, val > 0 ? type : null, val);
       openDiscountId = null;
       renderParticipants();
-      if (val > 0) showToast(`Discount applied to ${p.name}`);
+      if (val > 0) {
+        pulseElement(el.segmentedBar, 'bar-pulse');
+        showToast(`Discount applied to ${p.name}`);
+      }
+    } else if (act === 'toggle-help') {
+      openDiscountId = null;
+      openHelpId = openHelpId === p.id ? null : p.id;
+      renderParticipants();
+    } else if (act === 'clear-help') {
+      applyHelpPay(p.id, null, null, 0);
+      openHelpId = null;
+      renderParticipants();
+      pulseElement(el.segmentedBar, 'bar-pulse');
+      showToast(`Cleared bill share for ${p.name}`);
+    } else if (act === 'remove-one-help') {
+      const helperId = actionEl.dataset.helperId;
+      applyHelpPay(p.id, helperId, null, 0);
+      renderParticipants();
+      pulseElement(el.segmentedBar, 'bar-pulse');
+      showToast('Removed bill share');
+    } else if (act === 'toggle-helper-pick') {
+      const isNowSelected = actionEl.classList.toggle('selected');
+      const chk = actionEl.querySelector('.pick-check');
+      if (chk) chk.textContent = isNowSelected ? '✓' : '+';
+    } else if (act === 'quick-help') {
+      const helperIds = [...card.querySelectorAll('.helper-pick-chip.selected')].map((b) => b.dataset.helperId);
+      const pct = parseFloat(actionEl.dataset.pct) || 0;
+      const res = applyHelpPay(p.id, helperIds, 'pct', pct);
+      if (res && res.applied) {
+        openHelpId = null;
+        renderParticipants();
+        pulseElement(el.segmentedBar, 'bar-pulse');
+        showToast(`${res.helperName} shared ${formatMoney(res.amount)} for ${p.name}`);
+      }
+    } else if (act === 'apply-custom-help') {
+      const helperIds = [...card.querySelectorAll('.helper-pick-chip.selected')].map((b) => b.dataset.helperId);
+      const val = parseFloat(card.querySelector('[data-role="help-val"]')?.value) || 0;
+      const mode = card.querySelector('[data-role="help-type"]')?.value || 'amt';
+      const res = applyHelpPay(p.id, helperIds, val > 0 ? mode : null, val);
+      if (res && res.applied) {
+        openHelpId = null;
+        renderParticipants();
+        pulseElement(el.segmentedBar, 'bar-pulse');
+        showToast(`${res.helperName} shared ${formatMoney(res.amount)} for ${p.name}`);
+      }
     }
   });
 
@@ -1291,12 +2056,14 @@
       const val = parseFloat(e.target.value) || 0;
       p.discountType = null;
       p.discountValue = 0;
+      p.helps = [];
       adjustParticipantAmount(p.id, val, true);
       syncAllParticipantCards(p.id, 'slider');
     } else if (field === 'amount') {
       const val = parseNumeric(e.target.value);
       p.discountType = null;
       p.discountValue = 0;
+      p.helps = [];
       adjustParticipantAmount(p.id, val, true);
       syncAllParticipantCards(p.id, 'amount');
     } else if (field === 'pct') {
@@ -1304,6 +2071,7 @@
       const newAmt = (state.total * pctVal) / 100;
       p.discountType = null;
       p.discountValue = 0;
+      p.helps = [];
       adjustParticipantAmount(p.id, newAmt, true);
       syncAllParticipantCards(p.id, 'pct');
     }
@@ -1340,6 +2108,14 @@
     saveState();
     renderShareCanvas();
   });
+
+  if (el.thankYouInput) {
+    el.thankYouInput.addEventListener('input', (e) => {
+      state.thankYouNote = e.target.value;
+      saveState();
+      renderShareCanvas();
+    });
+  }
 
   el.optShowPaid.addEventListener('change', (e) => {
     state.showPaidOnImage = e.target.checked;

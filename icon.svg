@@ -1,24 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38a3ff" />
-      <stop offset="100%" stop-color="#2575e6" />
+      <stop offset="0%" stop-color="#3db4ff" />
+      <stop offset="52%" stop-color="#1e7df2" />
+      <stop offset="100%" stop-color="#1854d6" />
     </linearGradient>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0b2a66" flood-opacity="0.22" />
+    </filter>
   </defs>
   <rect width="512" height="512" rx="116" fill="url(#bg)" />
-  <g transform="translate(86, 86)">
-    <circle cx="170" cy="170" r="126" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="38" />
-    <circle cx="170" cy="170" r="126" fill="none" stroke="#ffffff" stroke-width="38"
-      stroke-dasharray="365 792" stroke-dashoffset="0" stroke-linecap="round"
-      transform="rotate(-90 170 170)" />
-    <circle cx="170" cy="170" r="126" fill="none" stroke="#bae6fd" stroke-width="38"
-      stroke-dasharray="205 792" stroke-dashoffset="-400" stroke-linecap="round"
-      transform="rotate(-90 170 170)" />
-    <circle cx="170" cy="170" r="126" fill="none" stroke="#fde047" stroke-width="38"
-      stroke-dasharray="118 792" stroke-dashoffset="-640" stroke-linecap="round"
-      transform="rotate(-90 170 170)" />
-    <rect x="118" y="159" width="104" height="22" rx="11" fill="#ffffff" />
-    <circle cx="170" cy="120" r="15" fill="#bae6fd" />
-    <circle cx="170" cy="220" r="15" fill="#fde047" />
+
+  <g filter="url(#shadow)">
+    <!-- Minimal Fork (Left) -->
+    <g fill="#ffffff">
+      <rect x="76" y="148" width="11" height="54" rx="5.5" />
+      <rect x="94" y="148" width="11" height="54" rx="5.5" />
+      <rect x="112" y="148" width="11" height="54" rx="5.5" />
+      <path d="M76 196 C76 220 90 228 99.5 230 C109 228 123 220 123 196 Z" />
+      <rect x="91" y="222" width="17" height="140" rx="8.5" />
+    </g>
+
+    <!-- Minimal Spoon (Right) -->
+    <g fill="#ffffff">
+      <ellipse cx="412" cy="186" rx="26" ry="38" />
+      <rect x="403.5" y="218" width="17" height="144" rx="8.5" />
+    </g>
+
+    <!-- Split Ceramic Plate — Top-Left Slice (Pastel Cyan) -->
+    <g transform="translate(-8, -6)">
+      <path d="M256 256 L256 130 A126 126 0 0 0 147 319 Z" fill="#9ae8f3" />
+      <path d="M256 256 L256 154 A102 102 0 0 0 168 307 Z" fill="#b4f0f8" opacity="0.65" />
+    </g>
+
+    <!-- Split Ceramic Plate — Top-Right Slice (Warm Coral) -->
+    <g transform="translate(8, -6)">
+      <path d="M256 256 L365 319 A126 126 0 0 0 256 130 Z" fill="#fb9668" />
+      <path d="M256 256 L344 307 A102 102 0 0 0 256 154 Z" fill="#fdaa82" opacity="0.6" />
+    </g>
+
+    <!-- Split Ceramic Plate — Bottom Slice (Crisp White) -->
+    <g transform="translate(0, 10)">
+      <path d="M256 256 L147 319 A126 126 0 0 0 365 319 Z" fill="#ffffff" />
+      <path d="M256 256 L168 307 A102 102 0 0 0 344 307 Z" fill="#eef6ff" opacity="0.8" />
+    </g>
   </g>
 </svg>

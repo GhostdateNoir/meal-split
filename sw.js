@@ -1,15 +1,15 @@
-const CACHE_NAME = 'budget-divide-v2';
+const CACHE_NAME = 'budget-divide-v3';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './manifest.webmanifest',
-  './assets/qr-code.png',
-  './assets/qr-data.js',
-  './icons/icon.svg',
-  './icons/icon-192.png',
-  './icons/icon-512.png'
+  './qr-code.png',
+  './qr-data.js',
+  './icon.svg',
+  './icon-192.png',
+  './icon-512.png'
 ];
 
 self.addEventListener('install', (event) => {

@@ -386,7 +386,7 @@
   // Load QR Image (default cropped ABA KHQR or user uploaded QR)
   function loadQrImage(callback) {
     syncQrResetButton();
-    const src = state.customQrDataUrl || window.DEFAULT_QR_DATA_URL || './assets/qr-code.png';
+    const src = state.customQrDataUrl || window.DEFAULT_QR_DATA_URL || './qr-code.png';
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -394,8 +394,8 @@
       if (callback) callback();
     };
     img.onerror = () => {
-      if (src !== './assets/qr-code.png') {
-        img.src = './assets/qr-code.png';
+      if (src !== './qr-code.png') {
+        img.src = './qr-code.png';
       }
     };
     img.src = src;

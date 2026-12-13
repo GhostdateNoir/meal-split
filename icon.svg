@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38a3ff" />
+      <stop offset="100%" stop-color="#2575e6" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)" />
+  <g transform="translate(86, 86)">
+    <circle cx="170" cy="170" r="126" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="38" />
+    <circle cx="170" cy="170" r="126" fill="none" stroke="#ffffff" stroke-width="38"
+      stroke-dasharray="365 792" stroke-dashoffset="0" stroke-linecap="round"
+      transform="rotate(-90 170 170)" />
+    <circle cx="170" cy="170" r="126" fill="none" stroke="#bae6fd" stroke-width="38"
+      stroke-dasharray="205 792" stroke-dashoffset="-400" stroke-linecap="round"
+      transform="rotate(-90 170 170)" />
+    <circle cx="170" cy="170" r="126" fill="none" stroke="#fde047" stroke-width="38"
+      stroke-dasharray="118 792" stroke-dashoffset="-640" stroke-linecap="round"
+      transform="rotate(-90 170 170)" />
+    <rect x="118" y="159" width="104" height="22" rx="11" fill="#ffffff" />
+    <circle cx="170" cy="120" r="15" fill="#bae6fd" />
+    <circle cx="170" cy="220" r="15" fill="#fde047" />
+  </g>
+</svg>

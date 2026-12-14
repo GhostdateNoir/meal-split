@@ -24,7 +24,7 @@
         </div>
         <div>
           <h1 class="brand-title">Meal Split</h1>
-          <p class="brand-subtitle">Fixed-Total Bill Splitter &amp; QR Share</p>
+          <p class="brand-subtitle">Bill Splitter &amp; QR Share</p>
         </div>
       </div>
       <div class="top-actions">
@@ -146,7 +146,7 @@
         <div class="section-header">
           <div>
             <h2 class="section-title">Each Person's Share</h2>
-            <p class="section-meta">Drag Slider or Type Amount — Others Auto-Adjust</p>
+            <p class="section-meta">Type Amount or % — Others Auto-Adjust</p>
           </div>
           <button type="button" id="btn-unlock-all" class="btn btn-secondary btn-xs hidden">Unlock All</button>
         </div>
@@ -217,6 +217,13 @@
         <!-- Picture Options -->
         <div class="card options-card">
           <div class="option-row">
+            <span class="option-label">Include QR Code on Picture</span>
+            <label class="switch">
+              <input type="checkbox" id="opt-include-qr" checked />
+              <span class="slider-track"></span>
+            </label>
+          </div>
+          <div class="option-row" id="opt-row-receiver">
             <label for="receiver-name-input" class="option-label">Pay to Label</label>
             <input id="receiver-name-input" type="text" class="option-text-input" placeholder="TOKLA CHHUON" maxlength="36" />
           </div>
@@ -224,7 +231,7 @@
             <label for="thank-you-input" class="option-label">Thank You Note on Bill</label>
             <input id="thank-you-input" type="text" class="option-text-input option-text-wide" placeholder="Thank You for Dining Together! See You Next Time" maxlength="90" />
           </div>
-          <div class="option-row">
+          <div class="option-row" id="opt-row-autocrop">
             <span class="option-label">Auto-Crop Only QR When Uploading</span>
             <label class="switch">
               <input type="checkbox" id="opt-auto-crop" checked />
@@ -245,7 +252,7 @@
               <button type="button" class="seg-btn" data-card-style="dark">Dark</button>
             </div>
           </div>
-          <p class="option-note">Tap <strong>Upload QR</strong> anytime to pick a different QR image from your Samsung gallery—you can switch back to your default QR in one tap.</p>
+          <p class="option-note">Tap <strong>Upload QR</strong> anytime to pick a different QR image from your Samsung gallery—or switch <strong>Include QR Code on Picture</strong> off to share only the bill breakdown.</p>
         </div>
       </section>
 

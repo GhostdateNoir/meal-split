@@ -114,19 +114,16 @@ html[data-theme="dark"] body {
   padding-bottom: calc(100px + env(safe-area-inset-bottom, 0px));
 }
 
-/* Top Bar */
+/* Top Bar (scrolls naturally with page so it never overlaps cards on small screens) */
 .top-bar {
-  position: sticky;
-  top: 0;
-  z-index: 20;
+  position: relative;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 12px;
-  background: color-mix(in srgb, var(--bg-top) 68%, transparent);
-  backdrop-filter: blur(22px) saturate(1.4);
-  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  padding: calc(18px + env(safe-area-inset-top, 0px)) 18px 10px;
+  background: transparent;
 }
 
 .brand {
@@ -156,18 +153,23 @@ html[data-theme="dark"] body {
   display: block;
 }
 
+.brand > div:last-child {
+  min-width: 0;
+}
+
 .brand-title {
   margin: 0;
   font-size: 1.18rem;
   font-weight: 800;
   letter-spacing: -0.03em;
-  line-height: 1.1;
+  line-height: 1.15;
 }
 
 .brand-subtitle {
   margin: 2px 0 0;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--text-muted);
 }
 
@@ -279,6 +281,14 @@ html[data-theme="dark"] body {
 .hero-card {
   margin-bottom: 22px;
   padding: 20px 20px 22px;
+  background: linear-gradient(155deg, rgba(232, 244, 255, 0.96) 0%, rgba(255, 255, 255, 0.94) 52%, rgba(236, 246, 255, 0.97) 100%);
+  border-color: rgba(43, 136, 246, 0.24);
+  box-shadow: 0 12px 30px rgba(24, 96, 196, 0.09), 0 2px 6px rgba(15, 37, 64, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+[data-theme="dark"] .hero-card {
+  background: linear-gradient(155deg, rgba(22, 43, 72, 0.94) 0%, rgba(16, 30, 50, 0.92) 55%, rgba(20, 38, 64, 0.95) 100%);
+  border-color: rgba(78, 163, 255, 0.28);
 }
 
 /* Clean Unified Event + Location Meta Strip */
@@ -650,14 +660,27 @@ html[data-theme="dark"] body {
 }
 
 .person-card {
+  position: relative;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 24px;
-  padding: 15px 16px;
+  padding: 15px 16px 15px 19px;
   box-shadow: var(--shadow-card), inset 0 1px 0 var(--rim);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.person-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 16px;
+  bottom: 16px;
+  width: 4px;
+  border-radius: 0 99px 99px 0;
+  background: var(--person-color, var(--primary));
+  opacity: 0.92;
 }
 
 .person-card.is-pinned {
@@ -835,9 +858,10 @@ html[data-theme="dark"] body {
   color: var(--primary);
 }
 
-/* Slider */
+/* Slider (thumb-only drag so scrolling or tapping the bar never accidentally jumps amounts) */
 .slider-row {
-  margin-top: 11px;
+  margin-top: 12px;
+  padding: 4px 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -848,33 +872,38 @@ html[data-theme="dark"] body {
   appearance: none;
   flex: 1;
   min-width: 0;
-  height: 5px;
+  height: 6px;
   border-radius: var(--radius-pill);
   background: var(--surface-subtle);
   outline: none;
-  cursor: pointer;
+  pointer-events: none;
+  touch-action: pan-y;
 }
 
 .share-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--thumb-color, var(--primary));
   border: 3px solid var(--surface-solid);
-  box-shadow: 0 2px 6px rgba(15, 37, 64, 0.24);
-  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(15, 37, 64, 0.26);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
 }
 
 .share-slider::-moz-range-thumb {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--thumb-color, var(--primary));
   border: 3px solid var(--surface-solid);
-  box-shadow: 0 2px 6px rgba(15, 37, 64, 0.24);
-  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(15, 37, 64, 0.26);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
 }
 
 /* Compact Discount & Help Pay Row */
@@ -1114,6 +1143,11 @@ html[data-theme="dark"] body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  transition: opacity 0.2s ease;
+}
+
+.option-row.is-disabled {
+  opacity: 0.42;
 }
 
 .option-stack {

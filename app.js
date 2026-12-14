@@ -74,6 +74,7 @@
       theme: 'auto',
       receiverName: 'TOKLA CHHUON',
       thankYouNote: 'Thank You for Dining Together! See You Next Time',
+      includeQr: true,
       showPaidOnImage: false,
       cardStyle: 'light',
       customQrDataUrl: null,
@@ -102,6 +103,17 @@
   let deferredInstallPrompt = null;
   let toastTimer = null;
   let qrImageObj = null;
+  let appIconImg = null;
+
+  (function loadAppIcon() {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      appIconImg = img;
+      if (typeof renderShareCanvas === 'function') renderShareCanvas();
+    };
+    img.src = './icon-192.png';
+  })();
 
   function saveState() {
     try {
@@ -490,8 +502,12 @@
     shareCanvas: document.getElementById('share-canvas'),
     receiverNameInput: document.getElementById('receiver-name-input'),
     thankYouInput: document.getElementById('thank-you-input'),
+    optIncludeQr: document.getElementById('opt-include-qr'),
+    optRowReceiver: document.getElementById('opt-row-receiver'),
+    optRowAutocrop: document.getElementById('opt-row-autocrop'),
     optAutoCrop: document.getElementById('opt-auto-crop'),
     optShowPaid: document.getElementById('opt-show-paid'),
+    btnUploadQr: document.getElementById('btn-upload-qr'),
     btnResetQr: document.getElementById('btn-reset-qr'),
     qrFileInput: document.getElementById('qr-file-input'),
     historyList: document.getElementById('history-list'),
@@ -526,10 +542,19 @@
     el.themeColorMeta.setAttribute('content', active === 'dark' ? '#08101c' : '#2b88f6');
   }
 
-  function syncQrResetButton() {
+  function syncQrOptionUi() {
+    const on = state.includeQr !== false;
+    if (el.optIncludeQr) el.optIncludeQr.checked = on;
+    if (el.optRowReceiver) el.optRowReceiver.classList.toggle('is-disabled', !on);
+    if (el.optRowAutocrop) el.optRowAutocrop.classList.toggle('is-disabled', !on);
+    if (el.btnUploadQr) el.btnUploadQr.classList.toggle('hidden', !on);
     if (el.btnResetQr) {
-      el.btnResetQr.classList.toggle('hidden', !state.customQrDataUrl);
+      el.btnResetQr.classList.toggle('hidden', !on || !state.customQrDataUrl);
     }
+  }
+
+  function syncQrResetButton() {
+    syncQrOptionUi();
   }
 
   // Load QR Image (default cropped ABA KHQR or user uploaded QR)
@@ -961,6 +986,7 @@
     el.receiverNameInput.value = state.receiverName;
     if (el.thankYouInput) el.thankYouInput.value = state.thankYouNote ?? '';
     el.optShowPaid.checked = state.showPaidOnImage;
+    syncQrOptionUi();
 
     if (document.activeElement !== el.totalInput) {
       el.totalInput.value = state.total > 0 ? plainNumber(state.total) : '';
@@ -970,9 +996,14 @@
     const maxVal = Math.max(0.01, state.total || 1);
     const staggerAll = !hasRenderedOnce;
 
+    const personSvg = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
+    const avatarInner = (name) => {
+      const ch = (name || '').trim()[0];
+      return ch ? esc(ch.toUpperCase()) : personSvg;
+    };
+
     el.participantsList.innerHTML = state.participants
       .map((p, idx) => {
-        const initial = (p.name.trim()[0] || '?').toUpperCase();
         const pctStr = pctMap[p.id] || '0';
         const fillPct = state.total > 0 ? Math.min(100, (p.amount / state.total) * 100) : 0;
         const dLabel = discountLabel(p);
@@ -990,9 +1021,9 @@
         const pinPop = flashPill && flashPill.id === p.id && flashPill.action === 'pin' ? 'pop-anim' : '';
         const paidPop = flashPill && flashPill.id === p.id && flashPill.action === 'paid' ? 'pop-anim' : '';
         return `
-          <article class="person-card ${p.pinned ? 'is-pinned' : ''} ${enterCls} ${paidCls}" data-id="${p.id}" style="--i:${staggerAll ? idx : 0};">
+          <article class="person-card ${p.pinned ? 'is-pinned' : ''} ${enterCls} ${paidCls}" data-id="${p.id}" style="--i:${staggerAll ? idx : 0};--person-color:${p.color};">
             <div class="person-top">
-              <div class="avatar" style="background:${p.color};">${esc(initial)}</div>
+              <div class="avatar" style="background:${p.color};">${avatarInner(p.name)}</div>
               <input type="text" class="person-name-input" data-field="name" value="${esc(p.name)}" placeholder="Participant Name" aria-label="Participant name" />
               <div class="person-badges">
                 <button type="button" class="pill-toggle ${p.pinned ? 'pinned' : ''} ${pinPop}" data-action="pin" title="Pin amount so adjusting others won't change this person">
@@ -1015,20 +1046,6 @@
                 <input type="text" inputmode="decimal" class="num-input pct-num-input" data-field="pct" value="${pctStr}" aria-label="Percentage for ${esc(p.name)}" />
                 <span class="input-affix">%</span>
               </div>
-            </div>
-
-            <div class="slider-row">
-              <input
-                type="range"
-                min="0"
-                max="${maxVal}"
-                step="${info.step}"
-                value="${p.amount}"
-                class="share-slider"
-                data-field="slider"
-                style="--thumb-color:${p.color};background:linear-gradient(to right, ${p.color} ${fillPct}%, var(--surface-subtle) ${fillPct}%);"
-                aria-label="Adjust amount for ${esc(p.name)}"
-              />
             </div>
 
             <div class="discount-bar-row">
@@ -1163,13 +1180,21 @@
     const headerExtra = hasLocation ? 54 : 0;
     const headerBannerH = 248 + headerExtra;
     const headerH = 294 + headerExtra;
+    const includeQr = state.includeQr !== false;
     const noteText = (state.thankYouNote || '').trim();
     ctx.font = `600 25px ${fontStack}`;
     const noteLines = noteText ? wrapCanvasLines(ctx, noteText, W - padX * 2 - 120, 2) : [];
     const noteBoxH = noteLines.length ? (noteLines.length === 1 ? 66 : 102) : 0;
     const bayTopEst = 452 + headerExtra + listH;
-    const bayHEst = qrBoxSize + (noteLines.length ? 236 + noteBoxH : 216);
-    const H = bayTopEst + bayHEst + 76;
+    let H;
+    if (includeQr) {
+      const bayHEst = qrBoxSize + (noteLines.length ? 236 + noteBoxH : 216);
+      H = bayTopEst + bayHEst + 76;
+    } else if (noteLines.length) {
+      H = 534 + headerExtra + listH + noteBoxH;
+    } else {
+      H = 472 + headerExtra + listH;
+    }
 
     canvas.width = W;
     canvas.height = H;
@@ -1258,9 +1283,36 @@
 
     const todayStr = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
-    // Top-left frosted "MEAL SPLIT" badge + date/people meta
-    const brandPillX = padX + 22;
+    // Top-left 3D Meal Split icon + frosted "MEAL SPLIT" badge + date/people meta
+    const brandStartX = padX + 22;
     const brandPillY = 82;
+    let brandPillX = brandStartX;
+    if (appIconImg) {
+      const icSize = 44;
+      const icY = brandPillY - 4;
+      ctx.save();
+      ctx.shadowColor = 'rgba(10, 35, 80, 0.28)';
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetY = 4;
+      drawRoundRect(ctx, brandStartX, icY, icSize, icSize, 12);
+      ctx.fillStyle = '#2584f4';
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      drawRoundRect(ctx, brandStartX, icY, icSize, icSize, 12);
+      ctx.clip();
+      ctx.drawImage(appIconImg, brandStartX, icY, icSize, icSize);
+      ctx.restore();
+
+      drawRoundRect(ctx, brandStartX, icY, icSize, icSize, 12);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.stroke();
+
+      brandPillX = brandStartX + icSize + 12;
+    }
+
     ctx.font = `800 20px ${fontStack}`;
     const brandLabel = 'MEAL SPLIT';
     const brandPillW = ctx.measureText(brandLabel).width + 30;
@@ -1276,7 +1328,7 @@
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
     ctx.font = `600 23px ${fontStack}`;
-    ctx.fillText(`${todayStr}  ·  ${state.participants.length} People`, brandPillX + brandPillW + 16, brandPillY + 19);
+    ctx.fillText(`${todayStr}  ·  ${state.participants.length} People`, brandPillX + brandPillW + 14, brandPillY + 19);
     ctx.textBaseline = 'alphabetic';
 
     // Meal Title
@@ -1385,7 +1437,7 @@
       ctx.font = `800 26px ${fontStack}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText((p.name.trim()[0] || '?').toUpperCase(), avatarX + 29, avatarY + 30);
+      ctx.fillText((p.name.trim()[0] || String(idx + 1)).toUpperCase(), avatarX + 29, avatarY + 30);
 
       // Participant Name
       ctx.textAlign = 'left';
@@ -1495,6 +1547,10 @@
     ctx.font = `800 30px ${fontStack}`;
     ctx.fillText(formatMoney(state.total), W - padX - 36, y + 36);
 
+    if (!includeQr && !noteLines.length) {
+      return;
+    }
+
     // Digital Ticket Perforation Notches + Dashed Tear Line
     y += 90;
     const notchR = 22;
@@ -1527,6 +1583,32 @@
     ctx.arc(W - 44, y, notchR, Math.PI / 2, Math.PI * 1.5);
     ctx.stroke();
     ctx.restore();
+
+    if (!includeQr) {
+      // Clean Thank You note footer pill without QR bay
+      const noteY = y + 34;
+      const pillX = padX + 24;
+      const pillW = W - padX * 2 - 48;
+      drawRoundRect(ctx, pillX, noteY, pillW, noteBoxH, 22);
+      ctx.fillStyle = isDark ? 'rgba(78, 163, 255, 0.14)' : '#f4f9ff';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = isDark ? 'rgba(92, 160, 240, 0.28)' : '#d2e6fc';
+      ctx.stroke();
+
+      ctx.fillStyle = isDark ? '#9ec9ff' : '#1b5cae';
+      ctx.font = `600 25px ${fontStack}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (noteLines.length === 1) {
+        ctx.fillText(noteLines[0], W / 2, noteY + noteBoxH / 2 + 1);
+      } else {
+        ctx.fillText(noteLines[0], W / 2, noteY + 34);
+        ctx.fillText(noteLines[1], W / 2, noteY + 69);
+      }
+      ctx.textBaseline = 'alphabetic';
+      return;
+    }
 
     // Modern Tinted QR Payment Showcase Bay
     const bayTop = y + 32;
@@ -2050,7 +2132,12 @@
     if (field === 'name') {
       p.name = e.target.value;
       const avatar = card.querySelector('.avatar');
-      if (avatar) avatar.textContent = (p.name.trim()[0] || '?').toUpperCase();
+      if (avatar) {
+        const ch = (p.name || '').trim()[0];
+        avatar.innerHTML = ch
+          ? esc(ch.toUpperCase())
+          : '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
+      }
       saveState();
     } else if (field === 'slider') {
       const val = parseFloat(e.target.value) || 0;
@@ -2113,6 +2200,15 @@
     el.thankYouInput.addEventListener('input', (e) => {
       state.thankYouNote = e.target.value;
       saveState();
+      renderShareCanvas();
+    });
+  }
+
+  if (el.optIncludeQr) {
+    el.optIncludeQr.addEventListener('change', (e) => {
+      state.includeQr = e.target.checked;
+      saveState();
+      syncQrOptionUi();
       renderShareCanvas();
     });
   }

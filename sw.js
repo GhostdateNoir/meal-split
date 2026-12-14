@@ -1,4 +1,4 @@
-const CACHE_NAME = 'budget-divide-v17';
+const CACHE_NAME = 'budget-divide-v21';
 const ASSETS = [
   './',
   './index.html',

@@ -3,12 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#2b88f6" id="theme-color-meta" />
+  <meta name="theme-color" content="#0f3366" id="theme-color-meta" />
   <meta name="description" content="Split meal bills with friends, adjust each person's share while keeping the total fixed, and generate a shareable picture with your QR code." />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Meal Split" />
   <title>Meal Split — Fixed-Total Bill Splitter &amp; QR Share</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -93,7 +96,11 @@
 
           <div class="hero-top">
             <label for="total-budget-input" class="field-label">Total Bill</label>
-            <button type="button" id="btn-reset-equal" class="text-link">Reset Equal</button>
+            <div class="hero-top-actions">
+              <button type="button" id="btn-reset-equal" class="text-link">Reset Equal</button>
+              <span class="hero-action-dot" aria-hidden="true">·</span>
+              <button type="button" id="btn-clear-all" class="text-link text-link-danger">Clear All</button>
+            </div>
           </div>
           <div class="amount-input-row">
             <span class="currency-prefix" id="currency-prefix">$</span>
@@ -241,7 +248,7 @@
           <div class="option-row">
             <span class="option-label">Show "Paid" Status on Picture</span>
             <label class="switch">
-              <input type="checkbox" id="opt-show-paid" />
+              <input type="checkbox" id="opt-show-paid" checked />
               <span class="slider-track"></span>
             </label>
           </div>

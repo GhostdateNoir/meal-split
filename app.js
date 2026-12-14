@@ -75,7 +75,8 @@
       receiverName: 'TOKLA CHHUON',
       thankYouNote: 'Thank You for Dining Together! See You Next Time',
       includeQr: true,
-      showPaidOnImage: false,
+      showPaidOnImage: true,
+      paidDefaultMigrated: true,
       cardStyle: 'light',
       customQrDataUrl: null,
       participants: [
@@ -93,7 +94,12 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
       const parsed = JSON.parse(raw);
-      return Object.assign(defaultState(), parsed);
+      const merged = Object.assign(defaultState(), parsed);
+      if (!parsed.paidDefaultMigrated) {
+        merged.showPaidOnImage = true;
+        merged.paidDefaultMigrated = true;
+      }
+      return merged;
     } catch {
       return defaultState();
     }
@@ -167,6 +173,7 @@
 
   let openDiscountId = null;
   let openHelpId = null;
+  let openExtraId = null;
 
   function discountLabel(p) {
     if (!p || !p.discountType || !p.discountValue || p.discountValue <= 0) return '';
@@ -294,6 +301,138 @@
     return { applied: true, helperName: who, amount: fromUnits(deltaU) };
   }
 
+  function getExtras(p) {
+    if (!p || !Array.isArray(p.extras)) return [];
+    return p.extras.filter((e) => e && Number(e.amount) > 0);
+  }
+
+  function extraUnits(p) {
+    return getExtras(p).reduce((s, e) => s + toUnits(e.amount), 0);
+  }
+
+  function extraLabel(p) {
+    const list = getExtras(p);
+    if (!list.length) return '';
+    const totalEx = list.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    if (list.length === 1) {
+      const note = (list[0].note || '').trim().slice(0, 14);
+      return note ? `+${formatMoney(totalEx)} · ${note}` : `+${formatMoney(totalEx)} Extra`;
+    }
+    return `+${formatMoney(totalEx)} (${list.length} Extras)`;
+  }
+
+  function addExtraItem(personId, rawAmount, rawNote, mode = 'in') {
+    const p = state.participants.find((x) => x.id === personId);
+    if (!p) return null;
+    const val = parseFloat(rawAmount) || 0;
+    const extraU = toUnits(val);
+    if (extraU <= 0) {
+      showToast('Enter an extra amount');
+      return null;
+    }
+    const cleanNote = String(rawNote || '').trim().slice(0, 24);
+    const cleanMode = mode === 'add' ? 'add' : 'in';
+
+    if (!Array.isArray(p.extras)) p.extras = [];
+
+    if (cleanMode === 'add') {
+      state.total = fromUnits(toUnits(state.total) + extraU);
+      p.amount = fromUnits(toUnits(p.amount) + extraU);
+      p.extras.push({ id: uid(), amount: fromUnits(extraU), note: cleanNote, mode: 'add' });
+      saveState();
+      return { amount: fromUnits(extraU), note: cleanNote, mode: 'add' };
+    }
+
+    // Mode 'in': extra is inside the fixed Total Bill
+    const totalU = toUnits(state.total);
+    const manualPinnedOthersU = state.participants
+      .filter((x) => x.id !== personId && x.pinned && !(x.discountType && x.discountValue > 0))
+      .reduce((s, x) => s + toUnits(x.amount), 0);
+    const existingPoolExtrasU = state.participants
+      .filter((x) => !(x.pinned && !(x.discountType && x.discountValue > 0)))
+      .reduce((s, x) => s + extraUnits(x), 0);
+    const maxAvailU = Math.max(0, totalU - manualPinnedOthersU - existingPoolExtrasU);
+    if (maxAvailU <= 0) {
+      showToast('No remaining bill amount — use "+ Add on Top of Total" instead');
+      return null;
+    }
+    const appliedU = Math.min(extraU, maxAvailU);
+    p.extras.push({ id: uid(), amount: fromUnits(appliedU), note: cleanNote, mode: 'in' });
+    if (p.pinned && !(p.discountType && p.discountValue > 0)) {
+      p.pinned = false;
+    }
+    rebalanceToTotal(true);
+    saveState();
+    return { amount: fromUnits(appliedU), note: cleanNote, mode: 'in' };
+  }
+
+  function removeExtraItem(personId, extraId = null) {
+    const p = state.participants.find((x) => x.id === personId);
+    if (!p) return;
+    const list = getExtras(p);
+    if (!list.length) {
+      p.extras = [];
+      return;
+    }
+    const kept = [];
+    let removedAddU = 0;
+    let removedInU = 0;
+    for (const item of list) {
+      if (extraId && item.id !== extraId) {
+        kept.push(item);
+        continue;
+      }
+      if (item.mode === 'add') {
+        removedAddU += toUnits(item.amount);
+      } else {
+        removedInU += toUnits(item.amount);
+      }
+    }
+    p.extras = kept;
+    if (removedAddU > 0) {
+      state.total = fromUnits(Math.max(0, toUnits(state.total) - removedAddU));
+      p.amount = fromUnits(Math.max(0, toUnits(p.amount) - removedAddU));
+    }
+    if (removedInU > 0) {
+      rebalanceToTotal(true);
+    }
+    saveState();
+  }
+
+  function clearAllBill() {
+    state.total = 0;
+    state.title = 'Meal with Friends';
+    state.location = '';
+    state.participants.forEach((p) => {
+      p.amount = 0;
+      p.pinned = false;
+      p.paid = false;
+      p.discountType = null;
+      p.discountValue = 0;
+      p.discountBase = null;
+      p.helps = [];
+      p.extras = [];
+    });
+    openDiscountId = null;
+    openHelpId = null;
+    openExtraId = null;
+    saveState();
+  }
+
+  function getDiscountPoolBase() {
+    const manualPinned = state.participants.filter(
+      (x) => x.pinned && !(x.discountType && x.discountValue > 0)
+    );
+    const manualPinnedU = manualPinned.reduce((s, x) => s + toUnits(x.amount), 0);
+    const poolMembers = state.participants.filter(
+      (x) => !(x.pinned && !(x.discountType && x.discountValue > 0))
+    );
+    if (!poolMembers.length) return 0;
+    const poolExtrasU = poolMembers.reduce((s, x) => s + extraUnits(x), 0);
+    const sharedU = Math.max(0, toUnits(state.total) - manualPinnedU - poolExtrasU);
+    return fromUnits(sharedU) / poolMembers.length;
+  }
+
   // Core Fixed-Total Split Logic
   function resetEqualSplit() {
     const n = state.participants.length;
@@ -304,28 +443,33 @@
       p.pinned = false;
       p.discountType = null;
       p.discountValue = 0;
+      p.discountBase = null;
       p.helps = [];
+      p.extras = [];
       p.amount = fromUnits(shares[idx]);
     });
     openDiscountId = null;
     openHelpId = null;
+    openExtraId = null;
     saveState();
   }
 
-  function rebalanceToTotal() {
+  function rebalanceToTotal(equalizeUnlocked = false) {
     const n = state.participants.length;
     if (!n) return;
     const totalU = toUnits(state.total);
-    const equalShare = state.total / n;
+    const poolBase = getDiscountPoolBase();
 
-    // Keep discounted participants synced to the current total's equal share
+    // Keep discounted participants synced to their pre-discount pool share (respecting manually pinned amounts & extras)
     state.participants.forEach((p) => {
       if (p.discountType === 'pct' && p.discountValue > 0) {
+        const base = Number.isFinite(p.discountBase) ? p.discountBase : poolBase;
         p.pinned = true;
-        p.amount = fromUnits(toUnits(equalShare * (1 - Math.min(100, p.discountValue) / 100)));
+        p.amount = fromUnits(toUnits(base * (1 - Math.min(100, p.discountValue) / 100)) + extraUnits(p));
       } else if (p.discountType === 'amt' && p.discountValue > 0) {
+        const base = Number.isFinite(p.discountBase) ? p.discountBase : poolBase;
         p.pinned = true;
-        p.amount = fromUnits(toUnits(Math.max(0, equalShare - p.discountValue)));
+        p.amount = fromUnits(toUnits(Math.max(0, base - p.discountValue)) + extraUnits(p));
       }
     });
 
@@ -348,44 +492,69 @@
     }
 
     const remU = totalU - pinnedU;
-    const weights = unlocked.map((p) => toUnits(p.amount));
-    const shares = distributeExact(remU, weights);
-    unlocked.forEach((p, i) => (p.amount = fromUnits(shares[i])));
+    const unlockedExtrasU = unlocked.reduce((s, p) => s + extraUnits(p), 0);
+    if (unlockedExtrasU > 0 && remU <= unlockedExtrasU) {
+      const scaledEx = distributeExact(remU, unlocked.map((p) => extraUnits(p)));
+      unlocked.forEach((p, i) => (p.amount = fromUnits(scaledEx[i])));
+      return;
+    }
+
+    const sharedRemU = remU - unlockedExtrasU;
+    const weights = equalizeUnlocked
+      ? unlocked.map(() => 1)
+      : unlocked.map((p) => Math.max(0, toUnits(p.amount) - extraUnits(p)));
+    const shares = distributeExact(sharedRemU, weights);
+    unlocked.forEach((p, i) => (p.amount = fromUnits(shares[i] + extraUnits(p))));
   }
 
   function applyDiscount(personId, type, rawValue) {
     const p = state.participants.find((x) => x.id === personId);
-    if (!p) return;
+    if (!p) return false;
     const n = state.participants.length;
     if (n <= 1) {
       showToast('Add another participant to discount someone');
-      return;
+      return false;
     }
 
     const val = parseFloat(rawValue) || 0;
     if (!type || val <= 0) {
       p.discountType = null;
       p.discountValue = 0;
+      p.discountBase = null;
       p.pinned = false;
-      rebalanceToTotal();
+      rebalanceToTotal(true);
       saveState();
-      return;
+      return true;
     }
 
-    const equalShare = state.total / n;
+    const otherUnlocked = state.participants.filter((x) => x.id !== personId && !x.pinned);
+    if (otherUnlocked.length === 0) {
+      showToast('Unlock at least one other friend to absorb the discount');
+      return false;
+    }
+
+    const wasManuallyPinned = p.pinned && !(p.discountType && p.discountValue > 0);
+    if (wasManuallyPinned) {
+      p.discountBase = Math.max(0, fromUnits(toUnits(p.amount) - extraUnits(p)));
+    }
+    const baseShare = Number.isFinite(p.discountBase) ? p.discountBase : getDiscountPoolBase();
+
     if (type === 'pct') {
       const clamped = Math.max(0, Math.min(100, Math.round(val * 10) / 10));
       p.discountType = 'pct';
       p.discountValue = clamped;
-      const discountedAmt = equalShare * (1 - clamped / 100);
+      const discountedAmt = baseShare * (1 - clamped / 100) + fromUnits(extraUnits(p));
       adjustParticipantAmount(personId, discountedAmt, true);
+      return true;
     } else if (type === 'amt') {
       const clamped = Math.max(0, val);
       p.discountType = 'amt';
       p.discountValue = clamped;
-      const discountedAmt = Math.max(0, equalShare - clamped);
+      const discountedAmt = Math.max(0, baseShare - clamped) + fromUnits(extraUnits(p));
       adjustParticipantAmount(personId, discountedAmt, true);
+      return true;
     }
+    return false;
   }
 
   // Adjust one participant's amount while strictly keeping total constant!
@@ -425,11 +594,20 @@
     target.amount = fromUnits(clampedU);
 
     const remainingU = totalU - lockedOthersSumU - clampedU;
-    const otherWeights = others.map((p) => toUnits(p.amount));
-    const newOtherShares = distributeExact(remainingU, otherWeights);
-    others.forEach((p, i) => {
-      p.amount = fromUnits(newOtherShares[i]);
-    });
+    const otherExtrasU = others.reduce((s, p) => s + extraUnits(p), 0);
+    if (otherExtrasU > 0 && remainingU <= otherExtrasU) {
+      const scaledEx = distributeExact(remainingU, others.map((p) => extraUnits(p)));
+      others.forEach((p, i) => {
+        p.amount = fromUnits(scaledEx[i]);
+      });
+    } else {
+      const sharedRemU = remainingU - otherExtrasU;
+      const otherWeights = others.map((p) => Math.max(0, toUnits(p.amount) - extraUnits(p)));
+      const newOtherShares = distributeExact(sharedRemU, otherWeights);
+      others.forEach((p, i) => {
+        p.amount = fromUnits(newOtherShares[i] + extraUnits(p));
+      });
+    }
 
     saveState();
   }
@@ -539,7 +717,7 @@
     document.documentElement.setAttribute('data-theme', active);
     el.iconMoon.classList.toggle('hidden', active === 'dark');
     el.iconSun.classList.toggle('hidden', active !== 'dark');
-    el.themeColorMeta.setAttribute('content', active === 'dark' ? '#08101c' : '#2b88f6');
+    el.themeColorMeta.setAttribute('content', active === 'dark' ? '#050c17' : '#0f3366');
   }
 
   function syncQrOptionUi() {
@@ -1009,8 +1187,11 @@
         const dLabel = discountLabel(p);
         const activeHelps = getHelps(p);
         const hLabel = helpLabel(p);
+        const activeExtras = getExtras(p);
+        const eLabel = extraLabel(p);
         const isOpen = openDiscountId === p.id;
         const isHelpOpen = openHelpId === p.id;
+        const isExtraOpen = openExtraId === p.id;
         const canRemove = state.participants.length > 1;
         const otherHelpers = state.participants.filter((x) => x.id !== p.id);
         const helpedIds = new Set(activeHelps.map((h) => h.by));
@@ -1058,9 +1239,13 @@
                     ${hLabel ? esc(hLabel) : '+ Bill Share'}
                   </button>
                 ` : ''}
+                <button type="button" class="pill-toggle ${eLabel ? 'has-extra' : ''}" data-action="toggle-extra" title="Add an extra item with remark for this person">
+                  ${eLabel ? esc(eLabel) : '+ Extra'}
+                </button>
               </div>
               ${dLabel ? `<button type="button" class="text-link" data-action="clear-discount">Clear Discount</button>` : ''}
               ${hLabel ? `<button type="button" class="text-link" data-action="clear-help">Clear Share</button>` : ''}
+              ${eLabel ? `<button type="button" class="text-link" data-action="clear-extra">Clear Extra</button>` : ''}
             </div>
 
             ${isOpen ? `
@@ -1112,6 +1297,31 @@
                     <option value="pct">% Cover</option>
                   </select>
                   <button type="button" class="btn btn-primary btn-xs" data-action="apply-custom-help">Add</button>
+                </div>
+              </div>
+            ` : ''}
+
+            ${isExtraOpen ? `
+              <div class="discount-panel extra-panel">
+                <p class="help-hint">Extra Amount Paid Only by This Person (With Optional Remark)</p>
+                ${activeExtras.length ? `
+                  <div class="help-active-list">
+                    ${activeExtras.map((ex) => {
+                      const noteTxt = ex.note ? ` · ${esc(ex.note)}` : '';
+                      return `<span class="help-active-chip extra-active-chip">+${formatMoney(ex.amount)}${noteTxt} <button type="button" class="help-chip-x" data-action="remove-one-extra" data-extra-id="${ex.id}" aria-label="Remove extra item">×</button></span>`;
+                    }).join('')}
+                  </div>
+                ` : ''}
+                <div class="discount-custom-row">
+                  <input type="number" inputmode="decimal" min="0" step="any" class="disc-input" data-role="extra-val" value="" placeholder="Amount (${info.symbol})" aria-label="Extra amount" />
+                  <input type="text" maxlength="24" class="extra-note-input" data-role="extra-note" value="" placeholder="Remark (e.g. Drinks)" aria-label="Extra remark" />
+                </div>
+                <div class="discount-custom-row">
+                  <select class="disc-select" data-role="extra-mode" aria-label="Extra calculation mode" style="flex:1;">
+                    <option value="in" selected>In Bill (Total Fixed)</option>
+                    <option value="add">+ Add on Top of Total</option>
+                  </select>
+                  <button type="button" class="btn btn-primary btn-xs" data-action="apply-extra">Add</button>
                 </div>
               </div>
             ` : ''}
@@ -1175,7 +1385,7 @@
     const rowH = 112;
     const listH = state.participants.length * rowH;
     const qrBoxSize = 420;
-    const fontStack = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
+    const fontStack = '"Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
     const hasLocation = Boolean(state.location && state.location.trim());
     const headerExtra = hasLocation ? 54 : 0;
     const headerBannerH = 248 + headerExtra;
@@ -1200,82 +1410,80 @@
     canvas.height = H;
 
     const isDark = state.cardStyle === 'dark';
-    const bgCard = isDark ? '#101d30' : '#ffffff';
-    const borderCol = isDark ? 'rgba(92, 142, 206, 0.34)' : '#cfe3fb';
-    const dividerCol = isDark ? 'rgba(92, 134, 186, 0.20)' : '#e8f2fd';
-    const textMain = isDark ? '#f2f8ff' : '#091d36';
-    const textMuted = isDark ? '#8eaad0' : '#587394';
+    const bgCard = isDark ? '#0b1626' : '#ffffff';
+    const borderCol = isDark ? 'rgba(148, 182, 224, 0.20)' : 'rgba(11, 34, 66, 0.11)';
+    const dividerCol = isDark ? 'rgba(148, 182, 224, 0.12)' : '#eaf1fa';
+    const textMain = isDark ? '#f3f7fc' : '#07172c';
+    const textMuted = isDark ? '#8ea4c2' : '#5d728c';
 
-    // Atmospheric outer backdrop with subtle ambient glow
+    // Calm porcelain-ice / obsidian outer backdrop
     const bgGrad = ctx.createLinearGradient(0, 0, W, H);
     if (isDark) {
-      bgGrad.addColorStop(0, '#050d1a');
-      bgGrad.addColorStop(0.5, '#09172b');
-      bgGrad.addColorStop(1, '#0c1f38');
+      bgGrad.addColorStop(0, '#040912');
+      bgGrad.addColorStop(0.5, '#07111f');
+      bgGrad.addColorStop(1, '#0a1729');
     } else {
-      bgGrad.addColorStop(0, '#d2e8ff');
-      bgGrad.addColorStop(0.45, '#e8f4ff');
-      bgGrad.addColorStop(1, '#f6faff');
+      bgGrad.addColorStop(0, '#ddebfb');
+      bgGrad.addColorStop(0.45, '#edf4fc');
+      bgGrad.addColorStop(1, '#f8fbff');
     }
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle radial light bloom behind the pass
-    const bloom = ctx.createRadialGradient(W * 0.5, 220, 60, W * 0.5, 260, 620);
-    bloom.addColorStop(0, isDark ? 'rgba(52, 138, 255, 0.22)' : 'rgba(62, 155, 255, 0.22)');
-    bloom.addColorStop(1, 'rgba(62, 155, 255, 0)');
+    // Restrained executive radial light behind card
+    const bloom = ctx.createRadialGradient(W * 0.5, 210, 60, W * 0.5, 250, 600);
+    bloom.addColorStop(0, isDark ? 'rgba(30, 109, 224, 0.18)' : 'rgba(20, 86, 184, 0.10)');
+    bloom.addColorStop(1, 'rgba(20, 86, 184, 0)');
     ctx.fillStyle = bloom;
     ctx.fillRect(0, 0, W, H);
 
-    // Main Digital Payment Pass Card
+    // Main Executive Digital Payment Pass Card
     ctx.save();
-    ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.52)' : 'rgba(18, 70, 145, 0.14)';
-    ctx.shadowBlur = 48;
-    ctx.shadowOffsetY = 18;
-    drawRoundRect(ctx, 44, 44, W - 88, H - 88, 46);
+    ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.58)' : 'rgba(7, 23, 44, 0.12)';
+    ctx.shadowBlur = 46;
+    ctx.shadowOffsetY = 16;
+    drawRoundRect(ctx, 44, 44, W - 88, H - 88, 42);
     ctx.fillStyle = bgCard;
     ctx.fill();
     ctx.restore();
 
-    drawRoundRect(ctx, 44, 44, W - 88, H - 88, 46);
-    ctx.lineWidth = 2;
+    drawRoundRect(ctx, 44, 44, W - 88, H - 88, 42);
+    ctx.lineWidth = 1.8;
     ctx.strokeStyle = borderCol;
     ctx.stroke();
 
-    // Luminous Modern Azure Header Banner
+    // Executive Midnight-to-Royal Sapphire Metallic Header Banner
     const headerGrad = ctx.createLinearGradient(44, 44, W - 44, 44 + headerBannerH);
-    headerGrad.addColorStop(0, '#53b6ff');
-    headerGrad.addColorStop(0.55, '#227ef3');
-    headerGrad.addColorStop(1, '#145ad1');
+    headerGrad.addColorStop(0, '#081b36');
+    headerGrad.addColorStop(0.54, '#0f346b');
+    headerGrad.addColorStop(1, '#1757b8');
 
     ctx.save();
-    drawRoundRect(ctx, 44, 44, W - 88, headerBannerH, 46);
+    drawRoundRect(ctx, 44, 44, W - 88, headerBannerH, 42);
     ctx.clip();
     ctx.fillStyle = headerGrad;
     ctx.fillRect(44, 44, W - 88, headerBannerH);
 
-    // Soft modern glass orbs & subtle sheen arc
-    const orb1 = ctx.createRadialGradient(W - 120, 56, 10, W - 120, 56, 220);
-    orb1.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
-    orb1.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = orb1;
-    ctx.fillRect(W - 360, 0, 360, 300);
+    // Subtle brushed silk metallic highlight + precision concentric geometric arcs
+    const sheen = ctx.createRadialGradient(W - 140, 40, 10, W - 140, 60, 320);
+    sheen.addColorStop(0, 'rgba(130, 195, 255, 0.24)');
+    sheen.addColorStop(1, 'rgba(130, 195, 255, 0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(W - 460, 0, 460, 360);
 
-    ctx.beginPath();
-    ctx.arc(W - 220, headerBannerH + 74, 165, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(110, 44 + headerBannerH, 130, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
-    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1.5;
+    for (const r of [160, 235, 310]) {
+      ctx.beginPath();
+      ctx.arc(W - 96, 68, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
 
     // Flatten bottom edge of header cleanly
     ctx.save();
     ctx.beginPath();
-    ctx.rect(44, 44 + headerBannerH - 46, W - 88, 46);
+    ctx.rect(44, 44 + headerBannerH - 42, W - 88, 42);
     ctx.clip();
     ctx.fillStyle = headerGrad;
     ctx.fillRect(44, 44, W - 88, headerBannerH);
@@ -1437,7 +1645,7 @@
       ctx.font = `800 26px ${fontStack}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText((p.name.trim()[0] || String(idx + 1)).toUpperCase(), avatarX + 29, avatarY + 30);
+      ctx.fillText((p.name.trim()[0] || String(i + 1)).toUpperCase(), avatarX + 29, avatarY + 30);
 
       // Participant Name
       ctx.textAlign = 'left';
@@ -1445,7 +1653,31 @@
       ctx.fillStyle = textMain;
       ctx.font = `700 34px ${fontStack}`;
       const cleanName = (p.name.trim() || `Friend ${i + 1}`).slice(0, 18);
-      ctx.fillText(cleanName, padX + 100, y + 46);
+      const nameX = padX + 100;
+      ctx.fillText(cleanName, nameX, y + 46);
+
+      // Prominent Emerald "✓ Paid" Pill Badge right next to Name
+      if (state.showPaidOnImage && p.paid) {
+        const nameW = ctx.measureText(cleanName).width;
+        const paidLabel = '✓ Paid';
+        ctx.font = `700 20px ${fontStack}`;
+        const paidW = ctx.measureText(paidLabel).width + 24;
+        const paidH = 30;
+        const paidX = Math.min(nameX + nameW + 14, W - padX - 22 - 210 - paidW);
+        const paidY = y + 20;
+        drawRoundRect(ctx, paidX, paidY, paidW, paidH, 15);
+        ctx.fillStyle = isDark ? 'rgba(16, 185, 129, 0.20)' : 'rgba(16, 185, 129, 0.14)';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = isDark ? 'rgba(52, 211, 153, 0.35)' : 'rgba(16, 185, 129, 0.28)';
+        ctx.stroke();
+        ctx.fillStyle = isDark ? '#34d399' : '#059669';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(paidLabel, paidX + paidW / 2, paidY + paidH / 2 + 1);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+      }
 
       // Visual share bar under name
       const pctNum = parseFloat(pctMap[p.id] || '0');
@@ -1495,10 +1727,20 @@
         tagX += hW + 12;
       }
 
-      if (state.showPaidOnImage && p.paid) {
-        ctx.fillStyle = '#10b981';
-        ctx.font = `700 22px ${fontStack}`;
-        ctx.fillText('Paid ✓', tagX, barY + 11);
+      const eLabel = extraLabel(p);
+      if (eLabel) {
+        ctx.font = `700 19px ${fontStack}`;
+        const eW = ctx.measureText(eLabel).width + 20;
+        drawRoundRect(ctx, tagX, barY - 10, eW, 28, 14);
+        ctx.fillStyle = isDark ? 'rgba(45, 212, 191, 0.16)' : 'rgba(15, 118, 110, 0.11)';
+        ctx.fill();
+        ctx.fillStyle = isDark ? '#5eead4' : '#0f766e';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(eLabel, tagX + eW / 2, barY + 5);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        tagX += eW + 12;
       }
 
       // Exact Amount (top right)
@@ -1530,11 +1772,11 @@
 
     // Summary Verification Strip
     y += 10;
-    drawRoundRect(ctx, padX + 12, y - 4, W - padX * 2 - 24, 62, 20);
-    ctx.fillStyle = isDark ? '#172942' : '#f1f7ff';
+    drawRoundRect(ctx, padX + 12, y - 4, W - padX * 2 - 24, 62, 18);
+    ctx.fillStyle = isDark ? '#102036' : '#f4f8fd';
     ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = isDark ? 'rgba(92, 142, 206, 0.22)' : '#dcebfb';
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = isDark ? 'rgba(148, 182, 224, 0.16)' : 'rgba(11, 34, 66, 0.08)';
     ctx.stroke();
 
     ctx.textAlign = 'left';
@@ -1557,7 +1799,7 @@
     ctx.save();
     ctx.setLineDash([10, 12]);
     ctx.strokeStyle = borderCol;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(44 + notchR + 14, y);
     ctx.lineTo(W - 44 - notchR - 14, y);
@@ -1565,7 +1807,7 @@
     ctx.restore();
 
     // Left & Right ticket semi-circle cutouts matching backdrop
-    const notchFill = isDark ? '#0a192e' : '#ecf5ff';
+    const notchFill = isDark ? '#07111f' : '#e8f1fb';
     ctx.save();
     ctx.fillStyle = notchFill;
     ctx.beginPath();
@@ -1575,7 +1817,7 @@
     ctx.arc(W - 44, y, notchR, Math.PI / 2, Math.PI * 1.5);
     ctx.fill();
     ctx.strokeStyle = borderCol;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.arc(44, y, notchR, -Math.PI / 2, Math.PI / 2);
     ctx.stroke();
@@ -1589,14 +1831,14 @@
       const noteY = y + 34;
       const pillX = padX + 24;
       const pillW = W - padX * 2 - 48;
-      drawRoundRect(ctx, pillX, noteY, pillW, noteBoxH, 22);
-      ctx.fillStyle = isDark ? 'rgba(78, 163, 255, 0.14)' : '#f4f9ff';
+      drawRoundRect(ctx, pillX, noteY, pillW, noteBoxH, 20);
+      ctx.fillStyle = isDark ? 'rgba(90, 163, 255, 0.12)' : '#f4f8fd';
       ctx.fill();
-      ctx.lineWidth = 1.6;
-      ctx.strokeStyle = isDark ? 'rgba(92, 160, 240, 0.28)' : '#d2e6fc';
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = isDark ? 'rgba(148, 182, 224, 0.22)' : 'rgba(11, 34, 66, 0.09)';
       ctx.stroke();
 
-      ctx.fillStyle = isDark ? '#9ec9ff' : '#1b5cae';
+      ctx.fillStyle = isDark ? '#9ec9ff' : '#0f346b';
       ctx.font = `600 25px ${fontStack}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -1610,14 +1852,14 @@
       return;
     }
 
-    // Modern Tinted QR Payment Showcase Bay
+    // Executive Porcelain / Midnight QR Payment Showcase Bay
     const bayTop = y + 32;
     const bayH = H - 44 - bayTop - 32;
-    drawRoundRect(ctx, padX + 8, bayTop, W - padX * 2 - 16, bayH, 34);
-    ctx.fillStyle = isDark ? '#15253c' : '#f4f9ff';
+    drawRoundRect(ctx, padX + 8, bayTop, W - padX * 2 - 16, bayH, 32);
+    ctx.fillStyle = isDark ? '#101f35' : '#f4f8fd';
     ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = isDark ? 'rgba(92, 142, 206, 0.22)' : '#deecfc';
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = isDark ? 'rgba(148, 182, 224, 0.16)' : 'rgba(11, 34, 66, 0.08)';
     ctx.stroke();
 
     // Sleek "SCAN TO PAY" Pill Badge with Vector Scan Icon
@@ -1626,10 +1868,10 @@
     const scanPillX = (W - scanPillW) / 2;
     const scanPillY = bayTop + 28;
     drawRoundRect(ctx, scanPillX, scanPillY, scanPillW, scanPillH, 22);
-    ctx.fillStyle = isDark ? 'rgba(78, 163, 255, 0.16)' : '#ffffff';
+    ctx.fillStyle = isDark ? 'rgba(90, 163, 255, 0.14)' : '#ffffff';
     ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = isDark ? 'rgba(92, 160, 240, 0.30)' : '#d4e7fc';
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = isDark ? 'rgba(148, 182, 224, 0.26)' : 'rgba(11, 34, 66, 0.10)';
     ctx.stroke();
 
     // Mini vector scan brackets inside pill
@@ -1637,8 +1879,8 @@
     const icY = scanPillY + 13;
     const icS = 18;
     ctx.save();
-    ctx.strokeStyle = isDark ? '#7cc2ff' : '#1e7df2';
-    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = isDark ? '#5aa3ff' : '#1456b8';
+    ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(icX, icY + 5); ctx.lineTo(icX, icY); ctx.lineTo(icX + 5, icY);
@@ -1650,30 +1892,30 @@
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = isDark ? '#9ec9ff' : '#156ad6';
+    ctx.fillStyle = isDark ? '#9ec9ff' : '#0f346b';
     ctx.font = `800 22px ${fontStack}`;
     ctx.fillText('SCAN TO PAY', icX + 30, scanPillY + scanPillH / 2 + 1);
     ctx.textBaseline = 'alphabetic';
 
-    // Elevated Pure-White QR Frame with Sleek Corner Viewfinder Brackets
+    // Elevated Pure-White QR Frame with Precision Sapphire Corner Viewfinder Brackets
     const qrX = (W - qrBoxSize) / 2;
     const qrY = scanPillY + scanPillH + 34;
 
     ctx.save();
-    ctx.shadowColor = isDark ? 'rgba(0,0,0,0.42)' : 'rgba(20, 74, 150, 0.12)';
-    ctx.shadowBlur = 30;
-    ctx.shadowOffsetY = 12;
-    drawRoundRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 32);
+    ctx.shadowColor = isDark ? 'rgba(0,0,0,0.44)' : 'rgba(7, 23, 44, 0.10)';
+    ctx.shadowBlur = 28;
+    ctx.shadowOffsetY = 10;
+    drawRoundRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 30);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
     ctx.restore();
 
-    drawRoundRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 32);
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = isDark ? 'rgba(110, 175, 255, 0.35)' : '#d2e6fc';
+    drawRoundRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 30);
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = isDark ? 'rgba(148, 182, 224, 0.28)' : 'rgba(11, 34, 66, 0.10)';
     ctx.stroke();
 
-    // 4 Crisp Sky-Blue Viewfinder Corner Brackets outside QR box
+    // 4 Precision Sapphire Viewfinder Corner Brackets outside QR box
     const brOut = 14;
     const brLen = 36;
     const brRad = 22;
@@ -1682,8 +1924,8 @@
     const bx1 = qrX + qrBoxSize + brOut;
     const by1 = qrY + qrBoxSize + brOut;
     ctx.save();
-    ctx.strokeStyle = isDark ? '#58adff' : '#2584f4';
-    ctx.lineWidth = 6;
+    ctx.strokeStyle = isDark ? '#5aa3ff' : '#1456b8';
+    ctx.lineWidth = 4.5;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     // Top-Left
@@ -1765,7 +2007,7 @@
       '—'.repeat(24),
       ...state.participants.map((p) => {
         const mark = p.paid ? '✓' : '•';
-        const tags = [discountLabel(p), helpLabel(p)].filter(Boolean);
+        const tags = [discountLabel(p), helpLabel(p), extraLabel(p), p.paid ? 'Paid ✓' : ''].filter(Boolean);
         const tagStr = tags.length ? ` · ${tags.join(' · ')}` : '';
         return `${mark} ${p.name}: ${formatMoney(p.amount)} (${pctMap[p.id] || '0'}%${tagStr})`;
       })
@@ -2004,15 +2246,28 @@
     showToast('Split equally across everyone');
   });
 
+  const btnClearAll = document.getElementById('btn-clear-all');
+  if (btnClearAll) {
+    btnClearAll.addEventListener('click', () => {
+      clearAllBill();
+      renderParticipants();
+      pulseElement(el.segmentedBar, 'bar-pulse');
+      showToast('Cleared bill — ready for a new meal');
+    });
+  }
+
   el.btnUnlockAll.addEventListener('click', () => {
     state.participants.forEach((p) => {
       p.pinned = false;
       p.discountType = null;
       p.discountValue = 0;
+      p.discountBase = null;
       p.helps = [];
+      p.extras = [];
     });
     openDiscountId = null;
     openHelpId = null;
+    openExtraId = null;
     saveState();
     renderParticipants();
     showToast('All participants set to Auto');
@@ -2040,6 +2295,7 @@
       if (!p.pinned) {
         p.discountType = null;
         p.discountValue = 0;
+        p.discountBase = null;
       }
       flashPill = { id: p.id, action: 'pin' };
       saveState();
@@ -2052,6 +2308,7 @@
       renderParticipants();
     } else if (act === 'toggle-discount') {
       openHelpId = null;
+      openExtraId = null;
       openDiscountId = openDiscountId === p.id ? null : p.id;
       renderParticipants();
     } else if (act === 'clear-discount') {
@@ -2061,25 +2318,30 @@
       showToast(`Removed discount for ${p.name}`);
     } else if (act === 'quick-discount') {
       const pct = parseFloat(actionEl.dataset.pct) || 0;
-      applyDiscount(p.id, 'pct', pct);
-      openDiscountId = null;
-      renderParticipants();
-      pulseElement(el.segmentedBar, 'bar-pulse');
-      showToast(`Applied ${pct >= 100 ? 'Free' : pct + '% Off'} to ${p.name}`);
+      const ok = applyDiscount(p.id, 'pct', pct);
+      if (ok) {
+        openDiscountId = null;
+        renderParticipants();
+        pulseElement(el.segmentedBar, 'bar-pulse');
+        showToast(`Applied ${pct >= 100 ? 'Free' : pct + '% Off'} to ${p.name}`);
+      }
     } else if (act === 'apply-custom-discount') {
       const valEl = card.querySelector('[data-role="disc-val"]');
       const typeEl = card.querySelector('[data-role="disc-type"]');
       const val = parseFloat(valEl?.value) || 0;
       const type = typeEl?.value || 'pct';
-      applyDiscount(p.id, val > 0 ? type : null, val);
-      openDiscountId = null;
-      renderParticipants();
-      if (val > 0) {
-        pulseElement(el.segmentedBar, 'bar-pulse');
-        showToast(`Discount applied to ${p.name}`);
+      const ok = applyDiscount(p.id, val > 0 ? type : null, val);
+      if (ok) {
+        openDiscountId = null;
+        renderParticipants();
+        if (val > 0) {
+          pulseElement(el.segmentedBar, 'bar-pulse');
+          showToast(`Discount applied to ${p.name}`);
+        }
       }
     } else if (act === 'toggle-help') {
       openDiscountId = null;
+      openExtraId = null;
       openHelpId = openHelpId === p.id ? null : p.id;
       renderParticipants();
     } else if (act === 'clear-help') {
@@ -2119,6 +2381,35 @@
         pulseElement(el.segmentedBar, 'bar-pulse');
         showToast(`${res.helperName} shared ${formatMoney(res.amount)} for ${p.name}`);
       }
+    } else if (act === 'toggle-extra') {
+      openDiscountId = null;
+      openHelpId = null;
+      openExtraId = openExtraId === p.id ? null : p.id;
+      renderParticipants();
+    } else if (act === 'clear-extra') {
+      removeExtraItem(p.id, null);
+      openExtraId = null;
+      renderParticipants();
+      pulseElement(el.segmentedBar, 'bar-pulse');
+      showToast(`Cleared extra for ${p.name}`);
+    } else if (act === 'remove-one-extra') {
+      const extraId = actionEl.dataset.extraId;
+      removeExtraItem(p.id, extraId);
+      renderParticipants();
+      pulseElement(el.segmentedBar, 'bar-pulse');
+      showToast('Removed extra item');
+    } else if (act === 'apply-extra') {
+      const val = parseFloat(card.querySelector('[data-role="extra-val"]')?.value) || 0;
+      const note = card.querySelector('[data-role="extra-note"]')?.value || '';
+      const mode = card.querySelector('[data-role="extra-mode"]')?.value || 'in';
+      const res = addExtraItem(p.id, val, note, mode);
+      if (res) {
+        openExtraId = null;
+        renderParticipants();
+        pulseElement(el.segmentedBar, 'bar-pulse');
+        const noteTxt = res.note ? ` (${res.note})` : '';
+        showToast(`Added +${formatMoney(res.amount)}${noteTxt} to ${p.name}`);
+      }
     }
   });
 
@@ -2144,13 +2435,16 @@
       p.discountType = null;
       p.discountValue = 0;
       p.helps = [];
+      p.extras = [];
       adjustParticipantAmount(p.id, val, true);
       syncAllParticipantCards(p.id, 'slider');
     } else if (field === 'amount') {
       const val = parseNumeric(e.target.value);
       p.discountType = null;
       p.discountValue = 0;
+      p.discountBase = null;
       p.helps = [];
+      p.extras = [];
       adjustParticipantAmount(p.id, val, true);
       syncAllParticipantCards(p.id, 'amount');
     } else if (field === 'pct') {
@@ -2158,7 +2452,9 @@
       const newAmt = (state.total * pctVal) / 100;
       p.discountType = null;
       p.discountValue = 0;
+      p.discountBase = null;
       p.helps = [];
+      p.extras = [];
       adjustParticipantAmount(p.id, newAmt, true);
       syncAllParticipantCards(p.id, 'pct');
     }
